@@ -5,10 +5,12 @@ import hmac
 import json
 import os
 import secrets
+import ssl
 import sys
 from time import monotonic
 
 from campus_vpn_gateway.cli import DEFAULT
+from campus_vpn_gateway.cluster import Cluster
 from campus_vpn_gateway.config import Refused, Store, require, valid_name
 from campus_vpn_gateway.container import Container
 from campus_vpn_gateway.network import observe, verify
@@ -168,27 +170,97 @@ class Bridge:
         await asyncio.gather(*pending, return_exceptions=True)
 
 
+def queue(store, guard, host, container_id):
+    with store.lock():
+        guard()
+        cluster = Cluster(store, store.config())
+        require(cluster.cfg.host == host and cluster.vpn.active()["Id"] == container_id,
+                "Gateway changed")
+        try:
+            return cluster.jobs()
+        finally:
+            guard()
+
+
+async def tls_check(host, command):
+    """Validate a handshake through the pinned stream. Never send an HTTP request."""
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    context = ssl.create_default_context(cafile="/etc/ssl/cert.pem")
+    channel = context.wrap_bio(incoming, outgoing, server_hostname=host)
+    child = await asyncio.create_subprocess_exec(
+        *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL)
+    try:
+        for _ in range(64):
+            try:
+                channel.do_handshake()
+                return "verified"
+            except ssl.SSLWantReadError:
+                child.stdin.write(outgoing.read())
+                await child.stdin.drain()
+                chunk = await child.stdout.read(16384)
+                if not chunk:
+                    return "stream-closed"
+                incoming.write(chunk)
+        return "incomplete"
+    except ssl.SSLCertVerificationError as exc:
+        return "certificate-" + str(exc.verify_code)
+    except ssl.SSLError:
+        return "protocol"
+    finally:
+        child.stdin.close()
+        try:
+            await asyncio.wait_for(child.wait(), 2)
+        except asyncio.TimeoutError:
+            if child.returncode is None:
+                child.terminate()
+                await child.wait()
+
+
+async def answer(request, store, guard, host, cmd):
+    await asyncio.to_thread(guard)
+    if request == b"jobs\n":
+        try:
+            return await asyncio.to_thread(queue, store, guard, host, cmd[5])
+        except Refused as exc:
+            if not str(exc).startswith("SSH failed"):
+                raise
+            return {"error": "ssh"}
+    if request == b"tls\n":
+        try:
+            return {"tls": await asyncio.wait_for(tls_check(host, cmd), 15)}
+        except (OSError, asyncio.TimeoutError):
+            return {"tls": "unavailable"}
+    raise Refused("Unknown panel action")
+
+
 async def run(store, baseline, start_gateway=False):
     guard = session_guard(store, baseline, confirm)
     start = monotonic()
     host, cmd = prepare(store, guard, start_gateway)
     bridge = Bridge(host, cmd)
     loop = asyncio.get_running_loop()
-    stop = asyncio.Event()
-    loop.add_reader(sys.stdin.fileno(), stop.set)
+    reader = asyncio.StreamReader(limit=64)
+    transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
     try:
         async with await asyncio.start_server(bridge.handle, "127.0.0.1", 0, limit=8192) as server:
             port = server.sockets[0].getsockname()[1]
             # Stdout is an anonymous pipe to the parent app, not a terminal or log.
             print(json.dumps(dict(host=host, port=port, secret=bridge.secret,
                                   ready_ms=round((monotonic()-start)*1000))), flush=True)
-            while not stop.is_set():
+            while True:
                 try:
-                    await asyncio.wait_for(stop.wait(), 30)
+                    request = await asyncio.wait_for(reader.readline(), 30)
                 except asyncio.TimeoutError:
                     await asyncio.to_thread(guard)
+                    continue
+                if not request:
+                    break
+                result = await answer(request, store, guard, host, cmd)
+                await asyncio.to_thread(guard)
+                print(json.dumps(result), flush=True)
     finally:
-        loop.remove_reader(sys.stdin.fileno())
+        transport.close()
         await bridge.close()
     guard()
 

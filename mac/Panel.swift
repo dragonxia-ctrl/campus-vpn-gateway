@@ -14,6 +14,18 @@ struct Review: Decodable {
     let changes: [String]
 }
 
+struct Job: Decodable {
+    let id: String
+    let state: String
+    let elapsed: String
+}
+
+struct Result: Decodable {
+    let jobs: [Job]?
+    let tls: String?
+    let error: String?
+}
+
 @MainActor
 final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var window: NSWindow!
@@ -21,6 +33,10 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var host = ""
     var bridge: Process?
     var input: Pipe?
+    var responses: Pipe?
+    var querying = false
+    var table: NSScrollView?
+    var diagnostic = ""
     var opening = Date()
     var first = ""
     var changing = false
@@ -59,9 +75,9 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.title = "集群面板"
-        window.minSize = NSSize(width: 970, height: 500)
+        window.minSize = NSSize(width: 1000, height: 500)
         window.isReleasedWhenClosed = false
-        let refresh = button("作业首页", "list.bullet.rectangle", #selector(reloadPage))
+        let refresh = button("作业网页", "globe", #selector(reloadPage))
         refresh.keyEquivalent = "r"
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -74,7 +90,8 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         if Bundle.main.url(forResource: "CampusLogin", withExtension: "command") != nil {
             header.insertArrangedSubview(button("统一认证", "qrcode", #selector(campusLogin)), at: 6)
         }
-        header.spacing = 9
+        header.insertArrangedSubview(button("我的队列", "list.bullet.rectangle", #selector(myQueue)), at: 0)
+        header.spacing = 7
         let footer = NSTextField(labelWithString: "关闭窗口只退出面板，保留 VPN")
         footer.textColor = .secondaryLabelColor
         info.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
@@ -135,6 +152,11 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         bridge = nil
         try? input?.fileHandleForWriting.close()
         input = nil
+        responses = nil
+        querying = false
+        diagnostic = ""
+        table?.removeFromSuperview()
+        table = nil
         page?.navigationDelegate = nil
         page?.stopLoading()
         page?.removeFromSuperview()
@@ -156,6 +178,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         explain("正在检查 Mac 网络基线和校园 VPN 路由…")
         let p = command("python", ["-I", "-B", "scripts/panel_bridge.py", baseline] + (start ? ["--start"] : []))
         let output = Pipe()
+        responses = output
         let pipe = Pipe()
         p.standardOutput = output
         p.standardInput = pipe
@@ -187,7 +210,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     func readBridge(_ p: Process, _ output: Pipe) {
         DispatchQueue.global().async { [weak self] in
             var data = Data()
-            while data.count < 1024 {
+            while data.count < 131072 {
                 let part = output.fileHandleForReading.availableData
                 if part.isEmpty { break }
                 data.append(part)
@@ -195,9 +218,34 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             }
             let session = try? JSONDecoder().decode(Session.self, from: data)
             let review = try? JSONDecoder().decode(Review.self, from: data)
+            let reply = try? JSONDecoder().decode(Result.self, from: data)
             DispatchQueue.main.async {
                 guard let self = self, self.bridge === p else { return }
                 if let session = session { self.show(session); return }
+                if self.querying {
+                    self.querying = false
+                    if let tls = reply?.tls {
+                        let reasons = [
+                            "certificate-18": "自签名证书",
+                            "certificate-19": "证书链含未受信任的自签名证书",
+                            "certificate-20": "缺少可信签发机构或中间证书",
+                            "certificate-21": "无法验证证书链",
+                            "certificate-64": "证书未覆盖此 IP",
+                            "certificate-10": "证书已过期",
+                            "certificate-9": "证书还未生效",
+                            "stream-closed": "网关转发连接提前关闭",
+                            "protocol": "TLS 握手未完成",
+                            "verified": "独立 TLS 校验通过，需核对 WebKit 策略"
+                        ]
+                        self.diagnostic += " · " + (reasons[tls] ?? "无法完成校验") + " (\(tls))"
+                        self.explain(self.diagnostic + "\n未放宽证书校验。点左上角「我的队列」通过 SSH 查看自己的作业。")
+                    } else if let rows = reply?.jobs {
+                        self.displayJobs(rows)
+                    } else {
+                        self.explain("SSH 队列查询没有成功。\n请核对 aTrust、SSH 账号和已登记的主机密钥。")
+                    }
+                    return
+                }
                 guard let review = review, !self.temporary else { return }
                 let names = ["inet": "IPv4 路由", "inet6": "IPv6 路由", "dns": "DNS", "proxy": "系统代理"]
                 let fields = review.changes.compactMap { names[$0] }.joined(separator: "、")
@@ -245,7 +293,64 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         info.stringValue = "网关就绪 \(session.ready_ms) ms    正在加载作业页…"
     }
 
+    func request(_ action: String) {
+        guard !querying, let p = bridge, let output = responses, let channel = input else { return }
+        querying = true
+        do {
+            try channel.fileHandleForWriting.write(contentsOf: Data((action + "\n").utf8))
+            readBridge(p, output)
+        } catch {
+            querying = false
+            explain("连接已关闭。请点「重新连接」。")
+        }
+    }
+
+    @objc func myQueue() {
+        guard !querying, let page = page else { return }
+        page.isHidden = true
+        page.stopLoading()
+        table?.removeFromSuperview()
+        table = nil
+        explain("正在通过 SSH 读取我的 Slurm 队列…")
+        request("jobs")
+    }
+
+    func displayJobs(_ rows: [Job]) {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.frame = content.bounds
+        scroll.autoresizingMask = [.width, .height]
+        guard let text = scroll.documentView as? NSTextView else { return }
+        text.isEditable = false
+        text.isSelectable = true
+        text.textContainerInset = NSSize(width: 46, height: 36)
+        text.font = .monospacedSystemFont(ofSize: 16, weight: .regular)
+        text.textColor = .labelColor
+        func cell(_ field: String, _ width: Int) -> String {
+            let safe = String(field.filter { $0.isASCII && !$0.isNewline && !$0.isWhitespace })
+            return safe + String(repeating: " ", count: max(2, width - safe.count))
+        }
+        let time = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
+        var body = "我的 Slurm 队列     ·     \(time)     ·     点击「我的队列」刷新\n\n"
+        if rows.isEmpty {
+            body += "队列查询成功，当前没有排队或运行中的作业。\n已结束的作业不会显示在这里。"
+        } else {
+            body += "作业编号                    状态                    已运行时间\n"
+            body += String(repeating: "─", count: 70) + "\n"
+            for row in rows {
+                body += cell(row.id, 28) + cell(row.state, 24) + cell(row.elapsed, 18) + "\n\n"
+            }
+        }
+        text.string = body
+        content.addSubview(scroll)
+        table = scroll
+        info.stringValue = "SSH 已核验  ·  当前显示 \(rows.count) 条（最多 100 条）   " + diagnostic
+    }
+
     @objc func reloadPage() {
+        if querying { return }
+        table?.removeFromSuperview()
+        table = nil
+        diagnostic = ""
         guard let page = page, let url = URL(string: "https://\(host)/jobs") else {
             reconnect()
             return
@@ -284,11 +389,14 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
 
     func failed(_ error: Error) {
+        guard !querying, table == nil else { return }
         let code = (error as NSError).code
         if code == NSURLErrorCancelled || code == 102 { return }
         page?.isHidden = true
         if (-1206 ... -1200).contains(code) {
-            explain("网页证书或安全连接验证失败。\n请向集群管理员核对地址与证书，不要跳过验证。")
+            diagnostic = "网页安全连接失败 \(code)"
+            explain(diagnostic + "\n正在独立验证证书，不会发送网页登录信息…")
+            request("tls")
         } else {
             explain("页面没有加载完成（\(code)）。\n请检查 aTrust 登录状态，或点「备用网页」打开隔离 Firefox。")
         }

@@ -35,6 +35,8 @@ The helper listens only on an ephemeral IPv4 loopback port while its parent keep
 
 The panel checks the saved host network baseline at startup. When a user explicitly recognizes a change, the panel can instead compare against a fresh snapshot kept only in memory. This cannot attest to network state before that point. Baseline files and SSH checks are unchanged. The panel compares the selected snapshot again every 30 seconds. A periodic check cannot prevent changes between observations. A new connection, missing route, blocked proxy or expired login can interrupt the website. A single-origin proxy is not a general browser sandbox. Do not use the panel on an untrusted computer.
 
+Only the parent process can request the fixed queue query or TLS diagnostic through its private stdin pipe. Neither is an HTTP endpoint or exposed through a web scripting bridge. Queue results are rendered in a native text view. The independent TLS diagnostic uses the host CA bundle and checks the configured IP address. It does not install trust anchors, override WebKit errors or send an HTTP request. A valid SSH key alone does not establish trust in a separate HTTPS service.
+
 ## Reporting
 
 Use GitHub private vulnerability reporting if enabled, or contact the maintainer via the public profile. Never include login credentials, internal addresses, private job logs, session screenshots or unredacted profiles in public reports.

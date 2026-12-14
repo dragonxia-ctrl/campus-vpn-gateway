@@ -2,12 +2,13 @@
 import asyncio
 import base64
 import json
+import ssl
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from campus_vpn_gateway.config import Refused
 from mac.install import shortcut
@@ -122,6 +123,48 @@ class Policy(unittest.TestCase):
 
 
 class Streams(unittest.IsolatedAsyncioTestCase):
+    async def test_control_pipe_only_accepts_read_only_actions(self):
+        guard = Mock()
+        store = MagicMock()
+        cmd = ["docker", "--host", "unix:///test", "exec", "-i", "a"*64]
+        with patch.object(panel, "Cluster") as factory:
+            cluster = factory.return_value
+            cluster.cfg.host = HOST
+            cluster.vpn.active.return_value = {"Id": cmd[5]}
+            cluster.jobs.return_value = {"jobs": []}
+            self.assertEqual(await panel.answer(b"jobs\n", store, guard, HOST, cmd), {"jobs": []})
+            self.assertEqual(guard.call_count, 3)
+            for invalid in [b"stop\n", b"jobs other\n", b"shell\n", b"submit\n", b"jobs"]:
+                with self.assertRaises(Refused):
+                    await panel.answer(invalid, store, guard, HOST, cmd)
+            cluster.jobs.assert_called_once_with()
+            cluster.jobs.side_effect = Refused("SSH failed. Private address")
+            self.assertEqual(await panel.answer(b"jobs\n", store, guard, HOST, cmd), {"error": "ssh"})
+            cluster.vpn.active.return_value = {"Id": "b"*64}
+            with self.assertRaises(Refused):
+                await panel.answer(b"jobs\n", store, guard, HOST, cmd)
+            cluster.submit.assert_not_called()
+            cluster.vpn.stop.assert_not_called()
+
+    async def test_handshake_only_reports_numeric_code(self):
+        error = ssl.SSLCertVerificationError("private certificate details")
+        error.verify_code = 18
+        with patch.object(panel.ssl, "create_default_context") as context:
+            channel = context.return_value.wrap_bio.return_value
+            channel.do_handshake.side_effect = error
+            result = await panel.tls_check(HOST, ["/bin/cat"])
+            self.assertEqual(result, "certificate-18")
+            self.assertEqual(context.return_value.wrap_bio.call_args.kwargs["server_hostname"], HOST)
+            channel.write.assert_not_called()
+
+    async def test_open_stream_and_protocol_failure_are_distinct(self):
+        context = ssl.create_default_context()
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        with patch.object(panel.ssl, "create_default_context", return_value=context):
+            result = await panel.tls_check(HOST, ["/bin/cat"])
+            self.assertEqual(result, "protocol")
+
     async def test_loopback_handshake_and_pipe_roundtrip(self):
         bridge = panel.Bridge(HOST, ["/bin/cat"])
         bridge.secret = SECRET
