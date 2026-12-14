@@ -13,6 +13,16 @@ from scripts.web_login import LABEL, launch, portal, stop_browser
 
 
 class Browser(unittest.TestCase):
+    def test_public_cas_login_has_no_arbitrary_path_or_query(self):
+        parse = web_login.browser_options
+        self.assertEqual(parse(["VPN.example.edu", "--cas", "--tuna", "--baseline", "before"]),
+                         ("https://vpn.example.edu/passport/v1/public/casLogin?lang=&sfDomain=example.edu",
+                          True, "before"))
+        for args in (["--jobs"], ["vpn.example"], ["other.example.edu"],
+                     ["vpn.example.edu?code=private"], ["vpn.example.edu", "--cas"],
+                     ["vpn.example.edu/path"], ["vpn.example.edu", "--domain=example.edu"]):
+            self.assertRaises(Refused, parse, ["--cas", *args])
+
     def test_jobs_only_uses_configured_target_and_checks_route(self):
         from unittest.mock import Mock
 

@@ -130,7 +130,7 @@ def arm_context(docker, tmp):
 class BrowserParser(argparse.ArgumentParser):
     def error(self, message):
         # A pasted login URL can contain sensitive query parameters.
-        raise Refused("用法：browser.command (学校VPN域名 | --jobs) [--tuna] [--baseline 名称]")
+        raise Refused("用法：browser.command (学校VPN域名 [--cas] | --jobs) [--tuna] [--baseline 名称]")
 
 
 def browser_options(args):
@@ -138,13 +138,21 @@ def browser_options(args):
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("host", nargs="?")
     target.add_argument("--jobs", action="store_true", help="Open the configured cluster's HTTPS /jobs page")
+    parser.add_argument("--cas", action="count", default=0, help="Open the client-provided CAS login form")
     parser.add_argument("--tuna", action="count", default=0, help="Add the TUNA Debian mirror")
     parser.add_argument("--baseline", action="append", help="Existing macOS network baseline")
     options = parser.parse_args(args)
     names = options.baseline or ["initial"]
     require(options.tuna <= 1 and len(names) == 1 and valid_name(names[0]),
             "请使用单个有效的网络基线名称，不要重复选项。")
-    return None if options.jobs else portal(options.host), bool(options.tuna), names[0]
+    url = None if options.jobs else portal(options.host)
+    if options.cas:
+        require(options.cas == 1 and not options.jobs and options.host.lower().startswith("vpn."),
+                "统一认证只支持形如 vpn.example.edu 的学校域名。")
+        domain = options.host.lower()[4:]
+        portal(domain)  # Require a complete domain, not a URL or arbitrary query.
+        url += "passport/v1/public/casLogin?lang=&sfDomain=" + domain
+    return url, bool(options.tuna), names[0]
 
 
 def jobs_page(gateway, vpn_id):

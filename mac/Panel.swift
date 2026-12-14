@@ -59,7 +59,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.title = "集群面板"
-        window.minSize = NSSize(width: 860, height: 500)
+        window.minSize = NSSize(width: 970, height: 500)
         window.isReleasedWhenClosed = false
         let refresh = button("作业首页", "list.bullet.rectangle", #selector(reloadPage))
         refresh.keyEquivalent = "r"
@@ -71,6 +71,9 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             button("启动网关", "play.fill", #selector(startGateway)),
             button("aTrust 登录", "lock.shield", #selector(login)),
             button("停止网关", "power", #selector(stopGateway))])
+        if Bundle.main.url(forResource: "CampusLogin", withExtension: "command") != nil {
+            header.insertArrangedSubview(button("统一认证", "qrcode", #selector(campusLogin)), at: 6)
+        }
         header.spacing = 9
         let footer = NSTextField(labelWithString: "关闭窗口只退出面板，保留 VPN")
         footer.textColor = .secondaryLabelColor
@@ -303,6 +306,11 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         }
     }
     @objc func login() { NSWorkspace.shared.open(root.appendingPathComponent("login.command")) }
+    @objc func campusLogin() {
+        if let file = Bundle.main.url(forResource: "CampusLogin", withExtension: "command") {
+            NSWorkspace.shared.open(file)
+        }
+    }
     @objc func startGateway() { openPanel(start: true) }
     @objc func stopGateway() {
         if changing { return }

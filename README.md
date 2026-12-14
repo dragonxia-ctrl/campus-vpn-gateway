@@ -121,6 +121,8 @@ cvg login
 
 如果 Debian 下载较慢，可以运行 `./browser.command vpn.example.edu --tuna`。这个选项仅在构建时增加[清华大学镜像站](https://mirrors.tuna.tsinghua.edu.cn/help/debian/)，同时保留 Debian 官方源和安全更新源。APT 仍会校验发行版签名和软件包哈希。镜像站能看到软件包请求，构建参数不含学校域名。不要同时运行两次构建。
 
+如果 VPN 首页反复转到客户端下载页，先在 aTrust 选择统一身份认证。只在客户端给出的公开地址与 `https://vpn.example.edu/passport/v1/public/casLogin?lang=&sfDomain=example.edu` 的结构完全相同时，才使用 `./browser.command vpn.example.edu --cas`。将示例域名换成学校官方域名。脚本按该格式拼出地址，不接收自定义路径、票据或登录参数。按学校要求本人完成扫码或其他验证。
+
 **如果期间主动换过网络或 VPN 节点**，先确认外网正常、容器里的 aTrust 尚未登录，且知道网络变化的原因。此时可以保留 `initial`，为登录过程单独记录一份基线。下面的第一行只执行一次。如果变化原因不明，先排查，不要新建基线。
 
 ```bash
@@ -140,6 +142,8 @@ cd ~/campus-vpn-gateway
 ```
 
 安装程序在桌面新建「集群面板.app」，不会替换旧版。双击后打开已配置主机的 HTTPS `/jobs`。面板自身没有 15 分钟的倒计时，网站和校园 VPN 仍可能让登录过期。关闭面板后，重新打开网页可能需要再次登录。
+
+可选安装参数 `--alternate-baseline initial` 允许启动时额外核对一份已知基线。匹配后会话只认这一份，运行中不自动切换。若学校符合上文的统一认证格式，可加 `--cas-host vpn.example.edu` 显示「统一认证」按钮。域名保存在本机应用包中，不要分发个人构建。
 
 - **作业首页**返回原网址。**重新连接**重建临时会话并重新检查网络。关窗口只关闭面板。
 - **启动网关**请求启动受管容器。**aTrust 登录**打开校园客户端桌面。若学校要求统一认证，请使用下文的隔离 Firefox。在客户端确认登录后点「重新连接」。

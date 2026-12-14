@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from campus_vpn_gateway.config import Refused
+from mac.install import shortcut
 from scripts import panel_bridge as panel
 
 HOST = "192.0.2.7"
@@ -20,6 +21,26 @@ REQUEST = (b"CONNECT 192.0.2.7:443 HTTP/1.1\r\nHost: 192.0.2.7:443\r\n"
 
 
 class Policy(unittest.TestCase):
+    def test_mac_shortcut_only_accepts_domains_and_named_profiles(self):
+        script = shortcut(["first", "second"], True, "vpn.example.edu")
+        self.assertIn("for profile in first second", script)
+        self.assertIn("vpn.example.edu --cas --tuna", script)
+        self.assertIn("verify --name", script)
+        self.assertNotIn("cvg baseline", script)
+        self.assertIn("--jobs", shortcut(["one"], False))
+        for host in ("vpn.example.edu/?secret", "vpn.example.edu;echo", "vpn.example.edu\n"):
+            self.assertRaises(ValueError, shortcut, ["one"], False, host)
+        self.assertRaises(ValueError, shortcut, ["one", "--name"], True)
+
+    def test_second_saved_profile_only_accepted_at_startup(self):
+        changed = Refused("Host network changed. Check inet")
+        with patch.object(panel, "verify", side_effect=[changed, {}, changed]) as check:
+            ask = Mock()
+            guard = panel.session_guard(Mock(), "one,two", ask)
+            self.assertRaises(Refused, guard)
+            self.assertEqual([call.args[1] for call in check.call_args_list], ["one", "two", "two"])
+            ask.assert_not_called()
+
     def test_exact_authority_and_authentication(self):
         self.assertEqual(panel.check_request(REQUEST, HOST, SECRET), 200)
         for old, new, code in [

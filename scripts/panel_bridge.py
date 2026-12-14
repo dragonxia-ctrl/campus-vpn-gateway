@@ -60,24 +60,28 @@ def guarded_command(vpn):
 
 def session_guard(store, baseline, ask):
     """Keep the saved baseline immutable. A separate comparison lives only in RAM."""
-    try:
-        verify(store, baseline)
-    except Refused as exc:
-        prefix = "Host network changed. Check "
-        if not str(exc).startswith(prefix):
-            raise
-        changes = str(exc)[len(prefix):].split(", ")
-        require(set(changes) <= {"dns", "proxy", "inet", "inet6"}, "Invalid baseline")
-        salt = secrets.token_hex(32)
-        snapshot = observe(salt)
-        require(ask(changes), "Panel cancelled")
+    prefix = "Host network changed. Check "
+    changes = set()
+    for name in baseline.split(","):
+        try:
+            verify(store, name)
+        except Refused as exc:
+            if not str(exc).startswith(prefix):
+                raise
+            changes.update(str(exc)[len(prefix):].split(", "))
+        else:
+            # Pin the matching profile. Never switch mid-session.
+            return lambda selected=name: verify(store, selected)
+    require(changes and changes <= {"dns", "proxy", "inet", "inet6"}, "Invalid baseline")
+    salt = secrets.token_hex(32)
+    snapshot = observe(salt)
+    require(ask(sorted(changes)), "Panel cancelled")
 
-        def compare():
-            require(observe(salt) == snapshot, "Host network changed during panel session")
+    def compare():
+        require(observe(salt) == snapshot, "Host network changed during panel session")
 
-        compare()
-        return compare
-    return lambda: verify(store, baseline)
+    compare()
+    return compare
 
 
 def confirm(changes):
@@ -191,7 +195,8 @@ async def run(store, baseline, start_gateway=False):
 
 def main():
     import stat
-    if (sys.platform != "darwin" or len(sys.argv) not in (2, 3) or not valid_name(sys.argv[1])
+    if (sys.platform != "darwin" or len(sys.argv) not in (2, 3)
+            or sys.argv[1].count(",") > 1 or not all(map(valid_name, sys.argv[1].split(",")))
             or sys.argv[2:] not in ([], ["--start"])
             or not all(stat.S_ISFIFO(os.fstat(s.fileno()).st_mode) for s in (sys.stdin, sys.stdout))):
         return 2

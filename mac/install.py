@@ -3,20 +3,46 @@ import argparse
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 
+def shortcut(names, tuna, cas_host=None):
+    if not names or not all(re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", n) for n in names):
+        raise ValueError("Invalid baseline")
+    target = ["--jobs"]
+    if cas_host is not None:
+        if not re.fullmatch(r"vpn\.(?:[a-zA-Z0-9][a-zA-Z0-9-]*\.)+[a-zA-Z]+", cas_host):
+            raise ValueError("Expected a VPN host, not a login URL")
+        target = [cas_host, "--cas"]
+    flags = shlex.join(target + (["--tuna"] if tuna else []))
+    return ('#!/bin/zsh -f\nset -eu\numask 077\ncd "$HOME/campus-vpn-gateway"\n'
+            'export PATH="/Applications/Docker.app/Contents/Resources/bin:/usr/local/bin:'
+            '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"\n'
+            f'for profile in {shlex.join(names)}; do\n'
+            '  if .venv/bin/cvg verify --name "$profile" >/dev/null 2>&1; then\n'
+            f'    exec ./browser.command {flags} --baseline "$profile"\n'
+            '  fi\ndone\n'
+            "print '没有匹配的网络记录。请先核对 Mac 网络与 VPN 状态。'\nexit 1\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", default="initial")
+    parser.add_argument("--alternate-baseline")
+    parser.add_argument("--cas-host")
     parser.add_argument("--tuna", action="store_true")
     parser.add_argument("--out", type=Path, default=Path.home() / "Desktop")
     args = parser.parse_args()
-    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", args.baseline):
-        parser.error("Invalid baseline")
+    names = [args.baseline] + ([args.alternate_baseline] if args.alternate_baseline else [])
+    try:
+        fallback_script = shortcut(names, args.tuna)
+        cas_script = shortcut(names, args.tuna, args.cas_host) if args.cas_host else None
+    except ValueError as exc:
+        parser.error(str(exc))
     root = Path(__file__).resolve().parents[1]
     if root != (Path.home() / "campus-vpn-gateway").resolve() or not (
             root / ".venv/bin/cvg").is_file():
@@ -34,15 +60,17 @@ def main():
         info = dict(CFBundleIdentifier="io.github.dragonxia-ctrl.campus-panel",
                     CFBundleExecutable=binary.name, CFBundleName="集群面板",
                     CFBundleDisplayName="集群面板", CFBundlePackageType="APPL",
-                    CFBundleShortVersionString="1.0", CFBundleVersion="1",
+                    CFBundleShortVersionString="1.0.1", CFBundleVersion="2",
                     LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True,
-                    CVGBaseline=args.baseline, NSPrincipalClass="NSApplication")
+                    CVGBaseline=",".join(names), NSPrincipalClass="NSApplication")
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         fallback = resources / "Fallback.command"
-        fallback.write_text('#!/bin/zsh -f\nset -eu\n'
-                            'exec "$HOME/campus-vpn-gateway/browser.command" --jobs --baseline '
-                            + args.baseline + (" --tuna" if args.tuna else "") + "\n")
+        fallback.write_text(fallback_script)
         fallback.chmod(0o700)
+        if cas_script:
+            cas = resources / "CampusLogin.command"
+            cas.write_text(cas_script)
+            cas.chmod(0o700)
         arch = os.uname().machine
         if arch not in {"arm64", "x86_64"}:
             parser.error("Unsupported Mac architecture")
