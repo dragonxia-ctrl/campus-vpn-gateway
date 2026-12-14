@@ -2,6 +2,8 @@
 
 ## One profile, one destination
 
+Start with `cvg doctor` without a profile. It only inspects Docker metadata on the active local Unix socket. An inaccessible engine produces a nonzero exit and no assessment of image availability. A negative tag check is informational because custom builds are supported. Add `--from-ssh ALIAS` to check the first identity's file permissions and look up the numeric address in the user's known hosts file. Only use trusted SSH configuration, as OpenSSH may evaluate local configuration directives during import. The diagnostic never prints those values and does not authenticate the server.
+
 The default profile directory is `~/.config/campus-vpn-gateway`. Select another private directory using `cvg --home PATH COMMAND`. Keep it outside every Git checkout. Directories must be owned by the current user with mode 0700. Credentials, scripts, input files and state must be regular owner-only files, normally mode 0600. The tool never changes permissions on your existing SSH key.
 
 The generated `config.json` stores a numeric IPv4 host, username, path to a private key, full local Docker image ID, tunnel interface, optional web callback and two SHA-256 allowlists. Read and verify the file before using it. Reinitialize in a new profile when changing targets, image or callback settings. Keep a single active profile if a web login needs the fixed callback port.

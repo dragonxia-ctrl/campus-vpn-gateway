@@ -10,18 +10,18 @@ Run the Linux aTrust client in Docker and reach a single SSH and Slurm endpoint 
 在 Mac 上保留现有网络配置，把学校的 aTrust 客户端放进 Linux 容器。只有显式使用 `cvg` 的集群 SSH 连接会请求这个通道。项目不写宿主机路由、DNS、系统代理或 SSH 配置。
 
 ```text
-  macOS / Linux host                              Docker network namespace
-  ┌───────────────────────────────┐               ┌─────────────────────────────┐
-  │ CLI  ─┐                       │               │ Linux aTrust    tun device  │
-  │ API  ─┴─ OpenSSH ─ ProxyCommand ─ docker exec ── socat ────────┘     │       │
-  │ local keys + known_hosts      │               └─────────────────────┼───────┘
-  └───────────────────────────────┘                                     │
-                                                       approved SSH endpoint :22
+  macOS / Linux                  Docker container              Campus
+  ┌────────────────────────┐     ┌───────────────────────┐     ┌─────────────┐
+  │ CLI ─┐                 │     │                       │     │             │
+  │ API ─┴─ OpenSSH ───────┼────►│ socat ──► aTrust TUN ─┼────►│ SSH :22     │
+  │ keys + known_hosts     │     │                       │     │ Slurm       │
+  └────────────────────────┘     └───────────────────────┘     └─────────────┘
+                         docker exec -i
 ```
 
 SSH 私钥和主机公钥检查留在本机。每次连接前都检查容器标识、网络成员、端口绑定和到目标的容器路由。转发进程再绑定指定的 VPN 网卡。检查失败就停止，程序没有直连重试分支。没有对外发布通用 SOCKS 或 HTTP 代理。
 
-**限制** · Docker Desktop 的出站流量仍可能经过宿主机 VPN。容器隔离不能保证两个 VPN 的外层链路兼容。真实学校登录、设备合规、访问授权和集群可用性需要在对应环境验证。当前版本仅支持数字 IPv4、一个目标、TCP 22，以及 Linux TUN 路由模式。
+**限制** · [Docker Desktop 的出站流量](https://docs.docker.com/desktop/features/networking/)仍可能经过宿主机 VPN。容器隔离不能保证两个 VPN 的外层链路兼容。当前实验使用模拟隧道和测试 SSH 服务，尚未验证真实学校登录、设备合规和集群可用性。当前版本仅支持数字 IPv4、一个目标、TCP 22，以及 Linux TUN 路由模式。
 
 ## 快速开始
 
@@ -45,7 +45,16 @@ python -m tests.replay --check
 
 测试使用临时目录、模拟调度器、OpenSSH 配置解析和本机套接字。不会读取真实集群凭据、发起 VPN 登录或提交作业。
 
-### 2. 绑定已审核的本地镜像和 SSH 别名
+### 2. 检查本机环境
+
+```bash
+cvg doctor
+cvg doctor --from-ssh campus-login
+```
+
+第一条命令只读检查本地 Docker 引擎和常见的 aTrust 镜像标签。第二条命令可选，把 `campus-login` 替换为你已信任的 SSH 别名，额外检查身份文件权限及主机公钥记录是否存在。两者均不会创建配置、拉取镜像、启动容器或尝试登录。标签匹配不代表镜像已获信任，公钥记录也需要你独立核实。
+
+### 3. 绑定已审核的本地镜像和 SSH 别名
 
 使用兼容 [docker-easyconnect](https://github.com/docker-easyconnect/docker-easyconnect) 的 aTrust GUI 镜像。先审查来源，按学校要求选择版本，核对[发布摘要和平台](https://hub.docker.com/r/hagb/docker-atrust/tags)，再自行下载或构建。网关只使用本地内容 ID，不会自动拉取或更新镜像。第三方客户端和镜像均未随本项目分发。
 
@@ -59,7 +68,7 @@ cvg plan
 
 `init` 仅通过本机 `ssh -G` 读取主机、账号及第一项 IdentityFile，写入私有配置目录，不复制密钥。只使用可信 SSH 配置。请确认网卡名为容器内实际使用的设备，Mac 上的编号可能不同。需要网页回调时，初始化时加 `--web-callback`。已有配置不会被覆盖。
 
-### 3. 登录并做只读检查
+### 4. 登录并做只读检查
 
 ```bash
 cvg start

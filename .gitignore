@@ -11,6 +11,11 @@ dist/
 .DS_Store
 config.json
 state.json
+api.json
+request-*.json
+control.lock
+*.input
+*.sbatch
 *.key
 *.pem
 *.sock

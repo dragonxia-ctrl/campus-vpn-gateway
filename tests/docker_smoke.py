@@ -1,20 +1,54 @@
 """End-to-end test on disposable GitHub-hosted Linux runners. No campus credentials."""
+import http.client
 import json
 import os
 import re
 import secrets
+import socket
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from campus_vpn_gateway.api import API, Handler, LocalServer
 from campus_vpn_gateway.cluster import HEALTH, Cluster
-from campus_vpn_gateway.config import Config, Refused, Store
+from campus_vpn_gateway.config import Config, Store
 from campus_vpn_gateway.container import engine_check
 
 
 def run(*args):
     return subprocess.check_output(args, text=True, timeout=45).strip()
+
+
+def host_network():
+    """Compare defaults and resolver configuration in memory only, without probing the Internet."""
+    defaults = tuple(run("ip", family, "route", "show", "default") for family in ("-4", "-6"))
+    assert any(defaults)
+    return defaults, Path("/etc/resolv.conf").read_bytes()
+
+
+def request_health(cluster, expected):
+    path = str(cluster.store.root / ("health-" + secrets.token_hex(4) + ".sock"))
+    token = secrets.token_hex(32)
+    with LocalServer(path, Handler) as server, ThreadPoolExecutor(max_workers=1) as worker:
+        server.api = API(cluster, token)
+        server.timeout = 10
+        task = worker.submit(server.handle_request)
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(60)
+            client.connect(path)
+            client.sendall(("GET /vpn/health HTTP/1.0\r\nAuthorization: Bearer "
+                            + token + "\r\n\r\n").encode())
+            reply = http.client.HTTPResponse(client)
+            reply.begin()
+            body = json.loads(reply.read())
+            assert reply.status == expected
+            if expected == 200:
+                assert body == {"ssh": True, "slurm": True}
+            else:
+                assert "Route" in body["error"]
+        task.result(timeout=5)
 
 
 def attach_lab(vpn, home, image, cid):
@@ -51,8 +85,8 @@ def check_transport(cluster, home, cid, public_key):
     known = home / ".ssh" / "known_hosts"
     known.parent.mkdir(mode=0o700)
     known.write_text("192.0.2.7 " + public_key + "\n")
-    assert cluster.health() == {"ssh": True, "slurm": True}
-    print("PASS real OpenSSH, container socat, private fixture peer and synthetic health response")
+    request_health(cluster, 200)
+    print("PASS authenticated Unix API, OpenSSH, container socat and private synthetic SSH peer")
     wrong = home / "other-host"
     run("ssh-keygen", "-q", "-t", "rsa", "-b", "2048", "-N", "", "-f", str(wrong))
     for _ in range(2):
@@ -64,13 +98,8 @@ def check_transport(cluster, home, cid, public_key):
         assert cluster.health()["ssh"]
     print("PASS two host key verification failures, each followed by a successful reconnect")
     cluster.vpn.docker("exec", cid, "ip", "link", "set", "tun42", "down")
-    try:
-        cluster.vpn.proxy()
-    except Refused as exc:
-        assert "Route" in str(exc)
-        print("PASS lost VPN route refused")
-    else:
-        raise AssertionError("The simulated tunnel went down but the route was accepted")
+    request_health(cluster, 409)
+    print("PASS authenticated API refused lost VPN route")
 
 
 def main():
@@ -96,6 +125,7 @@ def main():
         store = Store(home / "gateway")
         cluster = Cluster(store, cfg)
         vpn = cluster.vpn
+        before = host_network()
         try:
             login = vpn.start()
             assert login["display"].startswith("vnc://127.0.0.1:")
@@ -105,11 +135,15 @@ def main():
             print("PASS Docker client proxy values excluded")
             print("PASS local image, loopback publication, isolated link")
             public_key = attach_lab(vpn, home, cfg.image, cid)
+            assert host_network() == before
             check_transport(cluster, home, cid, public_key)
+            assert host_network() == before
         finally:
             if (store.root / "state.json").exists():
                 assert vpn.stop()["state"] == "exited"
                 print("PASS graceful stop")
+        assert host_network() == before
+        print("PASS runner default routes and resolv.conf unchanged at all three checkpoints")
 
 
 if __name__ == "__main__":
