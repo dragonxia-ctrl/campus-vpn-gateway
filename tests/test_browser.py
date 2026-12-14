@@ -13,6 +13,25 @@ from scripts.web_login import LABEL, launch, portal, stop_browser
 
 
 class Browser(unittest.TestCase):
+    def test_jobs_only_uses_configured_target_and_checks_route(self):
+        from unittest.mock import Mock
+
+        parse = web_login.browser_options
+        self.assertEqual(parse(["--jobs", "--baseline", "before-login", "--tuna"]),
+                         (None, True, "before-login"))
+        for args in (["--jobs", "vpn.example.edu"], ["--jobs", "https://example.org/jobs"],
+                     ["--jobs=/other"], ["--jobs", "--host", "example.org"]):
+            self.assertRaises(Refused, parse, args)
+        gateway = Mock()
+        gateway.cfg.host = "192.0.2.10"
+        gateway.active.return_value = {"Id": "one"}
+        self.assertRaises(Refused, web_login.jobs_page, gateway, "other")
+        gateway.proxy.assert_not_called()
+        self.assertEqual(web_login.jobs_page(gateway, "one"), "https://192.0.2.10/jobs")
+        gateway.proxy.assert_called_once_with()
+        gateway.proxy.side_effect = Refused("route mismatch")
+        self.assertRaises(Refused, web_login.jobs_page, gateway, "one")
+
     def test_extra_returns_do_not_stop_or_extend_desktop(self):
         with patch("sys.stdin", io.StringIO("\n\nq\nunused\n")) as stream, \
                 patch("select.select", return_value=([1], [], [])) as ready, \

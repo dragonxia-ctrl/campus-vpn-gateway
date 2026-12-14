@@ -28,6 +28,10 @@ The optional desktop image requires BuildKit. It uses locked build caches for De
 
 For slow downloads, `./browser.command vpn.example.edu --tuna` adds the [Tsinghua University mirror](https://www.debian.org/mirror/list) during the build. It receives package requests. The portal hostname is only used at runtime. Debian's original sources remain enabled, including security updates. APT checks [signed metadata and package checksums](https://manpages.debian.org/bookworm/apt/apt-secure.8.en.html). If the combined index update fails, the builder retries with just Debian's original sources. Omit the flag to use the original sources on a subsequent build.
 
+### Cluster jobs page
+
+After signing in to aTrust, run `./browser.command --jobs` to open HTTPS at the configured cluster IPv4 address on the fixed path `/jobs`. The helper accepts the same mirror and baseline options as the login browser. It checks the target route before launch. It does not open SSH, publish a proxy, copy cookies, or set a host browser preference. Verify that your institution provides this page at that IP and port 443. Stop on certificate errors and request the supported address from the administrator. Use `cvg jobs` for a read-only Slurm queue query over SSH.
+
 ## Local HTTP API
 
 Run `cvg serve` in the foreground. Its socket is `gateway.sock` under the profile. The bearer token is generated on startup and stored in `api.json`. The token changes on restart. The API never returns it. For example, from a second terminal, use the following client for the default profile. It places no secret in process arguments.

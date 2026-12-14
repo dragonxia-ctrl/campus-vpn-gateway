@@ -130,19 +130,28 @@ def arm_context(docker, tmp):
 class BrowserParser(argparse.ArgumentParser):
     def error(self, message):
         # A pasted login URL can contain sensitive query parameters.
-        raise Refused("用法：browser.command 学校VPN域名 [--tuna] [--baseline 名称]")
+        raise Refused("用法：browser.command (学校VPN域名 | --jobs) [--tuna] [--baseline 名称]")
 
 
 def browser_options(args):
     parser = BrowserParser(prog="browser.command", allow_abbrev=False)
-    parser.add_argument("host")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("host", nargs="?")
+    target.add_argument("--jobs", action="store_true", help="Open the configured cluster's HTTPS /jobs page")
     parser.add_argument("--tuna", action="count", default=0, help="Add the TUNA Debian mirror")
     parser.add_argument("--baseline", action="append", help="Existing macOS network baseline")
     options = parser.parse_args(args)
     names = options.baseline or ["initial"]
     require(options.tuna <= 1 and len(names) == 1 and valid_name(names[0]),
             "请使用单个有效的网络基线名称，不要重复选项。")
-    return portal(options.host), bool(options.tuna), names[0]
+    return None if options.jobs else portal(options.host), bool(options.tuna), names[0]
+
+
+def jobs_page(gateway, vpn_id):
+    # Reuse the SSH gateway's ownership and route guard, without opening SSH.
+    require(gateway.active()["Id"] == vpn_id, "Gateway changed before opening jobs")
+    gateway.proxy()
+    return f"https://{gateway.cfg.host}/jobs"
 
 
 def build(docker, *, tuna=False):
@@ -225,7 +234,7 @@ class DisplayHandler(socketserver.BaseRequestHandler):
 
 
 def wait_for_close(deadline):
-    print("请保持终端打开。确认 aTrust 已连接后，在这里输入 q 并按回车关闭临时浏览器。",
+    print("请保持终端打开。使用完毕后，在这里输入 q 并按回车关闭临时浏览器。",
           flush=True)
     while (remaining := deadline - time.monotonic()) > 0:
         if not select.select([sys.stdin], [], [], remaining)[0]:
@@ -248,19 +257,25 @@ def main():
     docker = ["docker", "--host", gateway.endpoint]
     print("正在准备独立 Firefox。首次构建需要下载 Debian 软件包，请稍候。", flush=True)
     image = build(docker, tuna=tuna)
-    print("\aFirefox 已准备好。准备登录时按回车，届时才会生成 8 位桌面密码。", flush=True)
+    print("\aFirefox 已准备好。按回车启动并生成 8 位桌面密码。", flush=True)
     require(sys.stdin.readline() == "\n", "已取消打开临时浏览器。")
     with store.lock():
         verify(store, baseline)
         require(gateway.active()["Id"] == vpn_id and gateway.endpoint == docker[2],
                 "Gateway changed during browser build")
+        jobs = url is None
+        if jobs:
+            url = jobs_page(gateway, vpn_id)
         cid, owner = launch(docker, image, vpn_id, url)
     try:
         deadline = time.monotonic() + 900
         code = display_code(docker, cid)
         with DisplayServer(docker, cid) as server:
             port = server.server_address[1]
-            print("这是新的浏览器桌面。请在里面完成学校登录，切勿把验证码发给别人。")
+            if jobs:
+                print("已请求在隔离浏览器打开集群 /jobs。若遇证书警告，请停止并向管理员核对。")
+            else:
+                print("这是新的浏览器桌面。请在里面完成学校登录，切勿把验证码发给别人。")
             # Load the sibling display helper only from this checkout.
             sys.path.insert(0, os.fspath(ROOT / "scripts"))
             from mac_login import reveal
