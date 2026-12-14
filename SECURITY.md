@@ -12,6 +12,7 @@ This tool is for authorized access to a single campus login node. It does not re
 - The controller checks local ownership, container ID and label, port bindings, bridge membership and tunnel selection. The default API is read-only, listens on a private Unix socket, requires a bearer token and provides no command execution endpoint. The interactive shell is CLI-only. Do not forward the control socket or login ports to a network.
 - Job scripts run with your remote account's permissions. Hash approval protects file contents only. Review dependent scripts, datasets and resources separately. Submission receipts are local to one profile. Preserve them across restarts.
 - No background auto-login, auto-submission, forced shutdown, volume deletion, host firewall edits or system proxy installation.
+- The optional macOS `login.command` helper requires an interactive terminal. It displays the VNC credential locally, waits up to 90 seconds for Return, and opens the system Screen Sharing client with a verified loopback address. The credential is kept out of process arguments and the clipboard. Erasing the line cannot erase screenshots or terminal recordings. The existing VNC credential remains valid after the line is hidden.
 
 ## Reporting
 
