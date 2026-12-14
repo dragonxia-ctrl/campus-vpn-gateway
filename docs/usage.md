@@ -10,6 +10,8 @@ The generated `config.json` stores a numeric IPv4 host, username, path to a priv
 
 **Image contract.** Use a reviewed aTrust GUI build with `/bin/sh`, `start.sh`, VNC on 5901, `ip`, and `socat` with Linux SO_BINDTODEVICE support. See the [upstream usage guide](https://github.com/docker-easyconnect/docker-easyconnect/blob/master/doc/usage.md). A local Docker Engine using a Unix socket, Linux containers, a TUN device and a compatible network policy are required. Clear Docker endpoint overrides before launching. No remote Docker engine is supported.
 
+On Linux ARM64 engines, `cvg image` looks up a fixed [community image manifest](https://hub.docker.com/layers/hagb/docker-atrust/latest/images/sha256-60a9114dc31a10b9a809ceb283697748fe325143c78689fc9300522f89af6875). Only `cvg image --pull` may download it and only when Docker reports it missing. The command never starts a container. Review the source and version first. `cvg init --from-ssh ALIAS --arm64` resolves that exact local manifest to the Docker image ID. A registry manifest digest and a local image ID can differ. Neither the controller nor API performs automatic updates.
+
 **SSH contract.** Use an existing, trusted port 22 profile with the server key enrolled for its numeric address. The live session uses a fresh OpenSSH configuration and does not inherit jump hosts, multiplexing sockets or forwarding rules. Encrypted keys can be unlocked locally using an agent. Agent forwarding is disabled. The profile directory stays locked during a CLI shell, so another process cannot stop that session through this tool.
 
 ## Local HTTP API

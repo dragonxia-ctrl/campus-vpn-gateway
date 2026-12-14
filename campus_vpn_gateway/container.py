@@ -7,6 +7,7 @@ import re
 import secrets
 import string
 import subprocess
+import sys
 
 from .config import Refused, require
 
@@ -14,6 +15,12 @@ LABEL = "io.github.dragonxia-ctrl.campus-vpn-gateway"
 ID = re.compile("[0-9a-f]{64}")
 BOOT = 'set -eu; PASSWORD=$(cat /run/cvg-login); test -n "$PASSWORD"; export PASSWORD; exec start.sh'
 PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY")
+ARM64_DIGEST = "sha256:60a9114dc31a10b9a809ceb283697748fe325143c78689fc9300522f89af6875"
+ARM64_IMAGE = "hagb/docker-atrust@" + ARM64_DIGEST
+
+
+class ImageMissing(Refused):
+    """Docker reports that the requested local image does not exist."""
 
 
 def execute(args, timeout=15, stdin=None, interactive=False):
@@ -31,6 +38,8 @@ def execute(args, timeout=15, stdin=None, interactive=False):
             hint = "SSH failed. Verify VPN login, host key and access"
         elif b"permission denied" in proc.stderr.lower():
             hint = "Docker access denied"
+        elif args[3:5] == ["image", "inspect"] and b"no such image" in proc.stderr.lower():
+            raise ImageMissing("Pinned image missing. Review the source before using image --pull")
         else:
             hint = "Docker command failed. Check the local engine, image and container state"
         raise Refused(hint)
@@ -62,6 +71,29 @@ def engine_check(run=execute):
     images = run([*prefix, "image", "ls", "--filter", "reference=hagb/docker-atrust:*",
                   "--format", "{{.ID}}"])
     return {"linux_engine": True, "community_image_tag_found": bool(images)}
+
+
+def arm64_image(pull=False, run=execute):
+    """Resolve the exact manifest locally. Downloads require an explicit operator request."""
+    prefix = ["docker", "--host", local_endpoint(run)]
+    platform = run([*prefix, "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"])
+    require(platform in {"linux/arm64", "linux/aarch64"}, "A native Linux ARM64 engine is required")
+    inspect = [*prefix, "image", "inspect", "--format", "{{.Os}}/{{.Architecture}} {{.Id}}",
+               ARM64_IMAGE]
+    downloaded = False
+    try:
+        info = run(inspect)
+    except ImageMissing:
+        if not pull:
+            raise
+        print("Downloading the pinned ARM64 image (about 787 MB). No container will start.",
+              flush=True, file=sys.stderr)
+        run([*prefix, "image", "pull", "--platform=linux/arm64", ARM64_IMAGE], timeout=1200)
+        downloaded = True
+        info = run(inspect)
+    match = re.fullmatch(r"linux/arm64 (sha256:[0-9a-f]{64})", info)
+    require(match, "Unexpected image platform or identifier")
+    return {"image": match[1], "platform": "linux/arm64", "downloaded": downloaded}
 
 
 def create_args(cfg, name, network, secret, owner):

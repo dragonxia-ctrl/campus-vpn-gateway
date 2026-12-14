@@ -56,7 +56,17 @@ cvg doctor --from-ssh campus-login
 
 ### 3. 绑定已审核的本地镜像和 SSH 别名
 
-使用兼容 [docker-easyconnect](https://github.com/docker-easyconnect/docker-easyconnect) 的 aTrust GUI 镜像。先审查来源，按学校要求选择版本，核对[发布摘要和平台](https://hub.docker.com/r/hagb/docker-atrust/tags)，再自行下载或构建。网关只使用本地内容 ID，不会自动拉取或更新镜像。第三方客户端和镜像均未随本项目分发。
+使用兼容 [docker-easyconnect](https://github.com/docker-easyconnect/docker-easyconnect) 的 aTrust GUI 镜像。先审查来源，按学校要求选择版本，核对[发布摘要和平台](https://hub.docker.com/r/hagb/docker-atrust/tags)。第三方客户端和镜像均未随本项目分发。
+
+在 Apple Silicon 等原生 ARM64 环境，可选择[本项目做过静态检查的社区镜像](https://hub.docker.com/layers/hagb/docker-atrust/latest/images/sha256-60a9114dc31a10b9a809ceb283697748fe325143c78689fc9300522f89af6875)。`cvg image` 只查询本地。明确指定 `--pull` 时才会按固定摘要下载缺少的镜像，约 787 MB。不会启动客户端。按摘要获取的镜像可以没有标签，此时以 `cvg image` 的结果为准。静态检查不能代替学校的许可和安全审查。
+
+```bash
+cvg image --pull
+cvg init --from-ssh campus-login --arm64
+cvg plan
+```
+
+已有其他获准的本地镜像时，可改用以下方式初始化。两种方式只需选择一种。
 
 下面的 `campus-login` 代表你已信任的 SSH 别名。准备好 `~/.ssh/known_hosts` 中的目标 IP 主机公钥。将 `ATRUST_IMAGE` 设为已审核的本地镜像引用。
 

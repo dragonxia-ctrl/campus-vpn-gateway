@@ -7,6 +7,8 @@ import tarfile
 import tempfile
 from pathlib import PurePosixPath
 
+from campus_vpn_gateway.container import ARM64_IMAGE, arm64_image
+
 DIGEST = "sha256:60a9114dc31a10b9a809ceb283697748fe325143c78689fc9300522f89af6875"
 IMAGE = "hagb/docker-atrust@" + DIGEST
 BIN_DIRS = {"bin", "sbin", "usr/bin", "usr/sbin", "usr/local/bin", "usr/local/sbin"}
@@ -41,14 +43,19 @@ def main():
             or os.getenv("DOCKER_HOST") or os.getenv("DOCKER_CONTEXT") or not __debug__):
         raise SystemExit("Restricted to a disposable GitHub-hosted runner")
     with tempfile.TemporaryDirectory() as tmp:
+        os.environ["DOCKER_CONFIG"] = tmp
         docker = ["docker", "--config", tmp, "--host", "unix:///var/run/docker.sock"]
 
         def read(*args):
             return subprocess.check_output([*docker, *args], text=True, timeout=180).strip()
 
-        report = read("pull", "--platform", "linux/arm64", IMAGE)
-        assert DIGEST in report
+        assert IMAGE == ARM64_IMAGE
+        first = arm64_image(pull=True)
+        cached = arm64_image(pull=True)
+        assert cached["image"] == first["image"] and not cached["downloaded"]
+        print("PASS native ARM64 image resolution and cache reuse", flush=True)
         info = json.loads(read("image", "inspect", IMAGE))[0]
+        assert first["image"] == info["Id"]
         assert info["Os"] == "linux" and info["Architecture"] == "arm64"
         assert info["Config"]["Cmd"] == ["start.sh"]
         print("PASS pinned linux/arm64 manifest and start command", DIGEST, flush=True)

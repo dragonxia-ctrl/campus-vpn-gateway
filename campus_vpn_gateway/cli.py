@@ -10,7 +10,7 @@ from pathlib import Path
 from .api import serve
 from .cluster import Cluster, from_ssh
 from .config import Config, Refused, Store, private, require
-from .container import engine_check, execute
+from .container import arm64_image, engine_check, execute
 
 DEFAULT = Path("~/.config/campus-vpn-gateway")
 
@@ -21,9 +21,13 @@ def parser():
     commands = root.add_subparsers(dest="action", required=True)
     doctor = commands.add_parser("doctor", help="Check prerequisites without starting a VPN")
     doctor.add_argument("--from-ssh", metavar="ALIAS", help="Also inspect a trusted SSH alias locally")
+    image = commands.add_parser("image", help="Inspect the pinned Linux ARM64 image without starting it")
+    image.add_argument("--pull", action="store_true", help="Download only if the manifest is missing")
     init = commands.add_parser("init", help="Read an existing SSH alias and pin an installed image")
     init.add_argument("--from-ssh", required=True, metavar="ALIAS")
-    init.add_argument("--image", required=True, help="Full local Docker image ID (sha256:...)")
+    source = init.add_mutually_exclusive_group(required=True)
+    source.add_argument("--image", help="Full local Docker image ID (sha256:...)")
+    source.add_argument("--arm64", action="store_true", help="Use the pinned local ARM64 build")
     init.add_argument("--tunnel", default="utun7")
     init.add_argument("--web-callback", action="store_true", help="Also bind 127.0.0.1:54631")
     for name, purpose in [
@@ -77,8 +81,11 @@ def cli(args):
     name = args.action
     if name == "doctor":
         return doctor(args.from_ssh)
+    if name == "image":
+        return arm64_image(args.pull)
     if name == "init":
-        cfg = Config(**from_ssh(args.from_ssh), image=args.image, tunnel=args.tunnel,
+        image = arm64_image()["image"] if args.arm64 else args.image
+        cfg = Config(**from_ssh(args.from_ssh), image=image, tunnel=args.tunnel,
                      web_callback=args.web_callback)
         store.create("config.json", (json.dumps(asdict(cfg), indent=2) + "\n").encode())
         return {"initialized": True, "templates": 0}
