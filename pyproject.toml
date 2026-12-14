@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,7 @@ name = "campus-vpn-gateway"
 version = "0.1.0"
 description = "An isolated aTrust gateway for one SSH and Slurm endpoint"
 readme = "README.md"
-license = {file = "LICENSE"}
+license = "MIT"
 authors = [{name = "dragonxia-ctrl"}]
 requires-python = ">=3.10"
 dependencies = []
