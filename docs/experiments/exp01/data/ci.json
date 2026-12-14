@@ -1,0 +1,54 @@
+{
+  "commit": "ff7c0586fd94971873630dcf0949671fcd0b1f2e",
+  "run": "https://github.com/dragonxia-ctrl/campus-vpn-gateway/actions/runs/49262922240",
+  "attempt": 1,
+  "conclusion": "success",
+  "created_at": "2026-12-14T10:15:08Z",
+  "jobs": [
+    {
+      "job": "offline (macos-15, 3.13)",
+      "link": "https://github.com/dragonxia-ctrl/campus-vpn-gateway/actions/runs/49262922240/job/151561214452",
+      "conclusion": "success",
+      "selected_output": [
+        "test_unix_listener (tests.test_gateway.Gateway.test_unix_listener) ... ok",
+        "Ran 21 tests in 0.070s",
+        "OK"
+      ]
+    },
+    {
+      "job": "offline (3.10, ubuntu-24.04)",
+      "link": "https://github.com/dragonxia-ctrl/campus-vpn-gateway/actions/runs/49262922240/job/151561215092",
+      "conclusion": "success",
+      "selected_output": [
+        "test_unix_listener (tests.test_gateway.Gateway) ... ok",
+        "Ran 21 tests in 0.154s",
+        "OK"
+      ]
+    },
+    {
+      "job": "offline (3.13, ubuntu-24.04)",
+      "link": "https://github.com/dragonxia-ctrl/campus-vpn-gateway/actions/runs/49262922240/job/151561215101",
+      "conclusion": "success",
+      "selected_output": [
+        "test_unix_listener (tests.test_gateway.Gateway.test_unix_listener) ... ok",
+        "Ran 21 tests in 0.120s",
+        "OK"
+      ]
+    },
+    {
+      "job": "container",
+      "link": "https://github.com/dragonxia-ctrl/campus-vpn-gateway/actions/runs/49262922240/job/151561215391",
+      "conclusion": "success",
+      "selected_output": [
+        "PASS local Docker preflight",
+        "PASS Docker client proxy values excluded",
+        "PASS local image, loopback publication, isolated link",
+        "PASS authenticated Unix API, OpenSSH, container socat and private synthetic SSH peer",
+        "PASS two host key verification failures, each followed by a successful reconnect",
+        "PASS authenticated API refused lost VPN route",
+        "PASS graceful stop",
+        "PASS runner default routes and resolv.conf unchanged at all three checkpoints"
+      ]
+    }
+  ]
+}

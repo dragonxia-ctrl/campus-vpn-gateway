@@ -1,12 +1,29 @@
-# 实验 01 · 网络放行条件与重复提交
+# 实验 01 · SSH 隔离、断线保护与重复提交
 
-2026-12-14 · [原始计数](data/replay.json) · [实验程序](../../../tests/replay.py)
+2026-12-14 · [原始计数](data/replay.json) · [运行记录摘录](data/ci.json) · [GitHub Actions 原始日志](https://github.com/dragonxia-ctrl/campus-vpn-gateway/actions/runs/49262922240)
 
-问题是当登录状态、容器归属和出站路径不一致时，网关是否仍会调用 SSH。第二个问题是调度器接受请求后响应丢失，客户端重试是否会重复调用提交命令。
+在隔离的 Linux 测试网络中，认证后的本地 API 请求能通过容器连接 SSH 服务。关闭模拟隧道后，同一接口拒绝请求。宿主机三个检查点的默认路由和 DNS 配置文件均与基线一致。没有使用学校账号、真实 VPN 或真实调度器。
+
+## 容器与 SSH 实测
+
+[被测版本](https://github.com/dragonxia-ctrl/campus-vpn-gateway/tree/ff7c0586fd94971873630dcf0949671fcd0b1f2e)在一次性 Ubuntu 运行器中构建 Alpine 测试镜像。一个容器运行网关，另一个容器提供仅接受临时密钥、只响应健康检查的 SSH 服务。两者间的 Docker 内部网络不向外发布 SSH 端口。测试将网关容器内的第二个虚拟以太网接口命名为 `tun42`，模拟有独立路由的隧道。所有接口操作均限于这个临时容器。
+
+| 检查 | 实测结果 |
+|---|---|
+| 端口与代理配置 | 显示端口只发布到 IPv4 回环地址。Docker 客户端的测试代理值未进入网关环境 |
+| 认证 API 请求 | Unix Socket 上的 `GET /vpn/health` 经真实 OpenSSH 和容器内 socat 到达测试服务，返回 200 |
+| 主机公钥更换 | 两次替换都得到 OpenSSH 明确的主机公钥验证失败，恢复正确公钥后两次均能重连 |
+| 容器内模拟隧道关闭 | 同一 API 返回 409，错误指向目标路由不匹配 |
+| 停止 | 受管容器正常退出，没有发起强制终止操作 |
+| 对宿主网络的影响 | 建立测试链路、关闭模拟隧道、停止容器后分别对比 IPv4 与 IPv6 默认路由输出和 `/etc/resolv.conf` 字节内容，三次均与启动前一致 |
+
+早期测试曾在恢复正确密钥后[重连失败](https://github.com/dragonxia-ctrl/campus-vpn-gateway/actions/runs/49261516966)。测试服务增加了对输入结束和响应传输完成的等待，并改为检查 OpenSSH 的明确拒绝原因。[修正后的复测](https://github.com/dragonxia-ctrl/campus-vpn-gateway/actions/runs/49262058172)及本次完整验证均通过。
+
+为避免影响开发者已有的容器，[容器测试](../../../tests/docker_smoke.py)限定在 GitHub 托管的临时运行器上执行。可在自己的仓库启用 Actions 后推送至 `main` 复现。不要在日常机器或共享集群上模拟 CI 环境变量。测试镜像通过 Alpine 软件源安装依赖，软件包版本可能随时间变化。
 
 ## 离线回放
 
-从项目根目录运行 `python -m tests.replay --check`，可逐字节核对汇总数据。使用记录命令的 Docker、SSH 和 Slurm 替身。每个场景使用独立临时目录。测试配置使用文档保留地址。
+从项目根目录运行 `python -m tests.replay --check`，可逐字节核对[实验程序](../../../tests/replay.py)的汇总数据。使用记录命令的 Docker、SSH 和 Slurm 替身。每个场景使用独立临时目录。测试配置使用文档保留地址。
 
 | 变量 | 取值 |
 |---|---|
@@ -23,8 +40,8 @@
 
 这证明了测试场景下的本地决策和防重行为。它不能证明学校网关可达、真实 Slurm 只执行一次，或使用其他请求 ID 也能防重。未提交真实任务。
 
-## 独立验证
+## 跨平台复测与边界
 
-单元测试另外检查 OpenSSH 参数解析、本地 HTTP、权限、并发请求和受管容器停止。受限工作区禁止监听时，真实 Unix Socket 绑定用例明确跳过，保留 socketpair 测试。
+从项目根目录运行 `python -m unittest discover -v`。macOS 15 搭配 Python 3.13、Ubuntu 24.04 搭配 Python 3.10 和 3.13 三组运行器各通过 21 项测试，包括真实 Unix Socket 绑定、0600 权限、重启后旧令牌失效、并发请求及受管容器停止。受限本地工作区通过 20 项，因系统禁止绑定套接字跳过 1 项，保留了 socketpair 测试。
 
-[GitHub Actions](https://github.com/dragonxia-ctrl/campus-vpn-gateway/actions/workflows/ci.yml) 的临时 Linux 运行器另有一个测试镜像，使用合成接口和容器内回环回显，检查 Docker 生命周期、socat 选项和断网拒绝行为。运行结果以对应提交的 Actions 日志为准。该镜像不包含 VPN 客户端。
+本次测试没有运行 aTrust、测试真实 TUN 加密流量或测量两种 VPN 的兼容性。默认路由和 DNS 文件的抽样比较不能排除短暂变化，也不覆盖 Docker 自建网桥路由、系统代理和 macOS 的分域 DNS。测试服务返回固定的健康检查响应，不能证明真实 Slurm 可用。真实部署还需按[验收步骤](../../usage.md#acceptance-and-recovery)验证普通外网连接与经网关的校内访问能同时工作。
