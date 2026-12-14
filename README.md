@@ -5,7 +5,7 @@
 
 Run the Linux aTrust client in Docker and reach a single SSH and Slurm endpoint from the host. Python 3.10+, Docker and OpenSSH. No Python runtime dependencies.
 
-**开发预览** · [使用与 API](docs/usage.md) · [安全边界](SECURITY.md) · [SSH 隔离实验](docs/experiments/exp01/README.md) · [ARM64 镜像与网络检查](docs/experiments/exp02/README.md) · [浏览器回调实验](docs/experiments/exp03/README.md)
+**开发预览** · [使用与 API](docs/usage.md) · [安全边界](SECURITY.md) · [SSH 隔离实验](docs/experiments/exp01/README.md) · [ARM64 镜像与网络检查](docs/experiments/exp02/README.md) · [浏览器回调实验](docs/experiments/exp03/README.md) · [Mac 双 VPN 实测](docs/experiments/exp04/README.md)
 
 在 Mac 上保留现有网络配置，把学校的 aTrust 客户端放进 Linux 容器。只有显式使用 `cvg` 的集群 SSH 连接会请求这个通道。项目不写宿主机路由、DNS、系统代理或 SSH 配置。
 
@@ -21,7 +21,9 @@ Run the Linux aTrust client in Docker and reach a single SSH and Slurm endpoint 
 
 SSH 私钥和主机公钥检查留在本机。每次连接前都检查容器标识、网络成员、端口绑定和到目标的容器路由。转发进程再绑定指定的 VPN 网卡。检查失败就停止，程序没有直连重试分支。没有对外发布通用 SOCKS 或 HTTP 代理。
 
-**限制** · [Docker Desktop 的出站流量](https://docs.docker.com/desktop/features/networking/)仍可能经过宿主机 VPN。容器隔离不能保证两个 VPN 的外层链路兼容。当前实验使用模拟隧道和测试 SSH 服务，尚未验证真实学校登录、设备合规和集群可用性。当前版本仅支持数字 IPv4、一个目标、TCP 22，以及 Linux TUN 路由模式。
+**[Mac 实测](docs/experiments/exp04/README.md)** · 在一台保留原 VPN 的 Apple Silicon Mac 上，隔离浏览器完成了校园统一认证。退出临时浏览器后，网关仍可通过 SSH 查询 Slurm。主机路由、DNS 和代理设置在检查时与登录前记录一致。
+
+**限制** · [Docker Desktop 的出站流量](https://docs.docker.com/desktop/features/networking/)仍可能经过宿主机 VPN。单次实测无法保证其他网络或客户端策略兼容。当前版本仅支持数字 IPv4、一个目标、TCP 22，以及 Linux TUN 路由模式。
 
 ## 快速开始
 

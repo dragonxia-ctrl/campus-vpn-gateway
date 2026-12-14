@@ -1,0 +1,57 @@
+{
+  "date": "2026-12-14",
+  "source": "https://github.com/dragonxia-ctrl/campus-vpn-gateway/tree/5beb17ba9988cd118e55cbf8e3be9e0082323106",
+  "platform": "Apple silicon, Docker Desktop, Linux ARM64",
+  "scope": "one host, one existing outer VPN, one isolated aTrust session, one SSH target",
+  "builds": [
+    {
+      "version": "c4884c8",
+      "source": "Debian",
+      "elapsed_seconds": 1199,
+      "result": "canceled",
+      "last_observed_package": "firefox-esr"
+    },
+    {
+      "version": "dec398a",
+      "source": "Debian + TUNA",
+      "elapsed_seconds": 305,
+      "result": "completed"
+    }
+  ],
+  "observations": {
+    "host_ipv4_changed_during_setup": true,
+    "earlier_baseline_retained": true,
+    "prelogin_snapshot_saved_separately": true,
+    "portal_reached": true,
+    "interactive_authentication_confirmed_by_operator": true,
+    "atrust_desktop_login_complete": true,
+    "postlogin_host_ipv4_matches_prelogin": true,
+    "postlogin_host_ipv6_matches_prelogin": true,
+    "browser_display_closed": true,
+    "gateway_display_still_connected": true,
+    "after_browser_exit_host_ipv4_matches_prelogin": true,
+    "after_browser_exit_host_ipv6_matches_prelogin": true,
+    "codex_has_established_public_tcp_443_connection_with_outer_vpn_source": true,
+    "health_reported_by_operator": {
+      "baseline": "before-login",
+      "host_network_matches": true,
+      "ssh": true,
+      "slurm": true
+    },
+    "jobs_submitted": 0,
+    "live_api_tested": false
+  },
+  "control": {
+    "job": "https://github.com/dragonxia-ctrl/campus-vpn-gateway/actions/runs/49279809930/job/151619387221",
+    "conclusion": "success",
+    "output": [
+      "PASS native browser build",
+      "PASS private display ready",
+      "PASS loopback transport requires VNC authentication",
+      "PASS Firefox reached only the networkless peer's loopback fixture",
+      "PASS browser stopped independently",
+      "PASS upstream compressed and uncompressed Debian filesystem digests",
+      "PASS verified cache reuse"
+    ]
+  }
+}
