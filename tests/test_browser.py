@@ -13,6 +13,21 @@ from scripts.web_login import LABEL, launch, portal, stop_browser
 
 
 class Browser(unittest.TestCase):
+    def test_extra_returns_do_not_stop_or_extend_desktop(self):
+        with patch("sys.stdin", io.StringIO("\n\nq\nunused\n")) as stream, \
+                patch("select.select", return_value=([1], [], [])) as ready, \
+                patch("time.monotonic", side_effect=[11, 12, 14]), patch("builtins.print"):
+            web_login.wait_for_close(20)
+            self.assertEqual([c.args[-1] for c in ready.call_args_list], [9, 8, 6])
+            self.assertEqual(stream.readline(), "unused\n")
+
+    def test_close_on_eof_or_timeout(self):
+        for result in (([], [], []), ([1], [], [])):
+            with patch("sys.stdin", io.StringIO("")), patch("select.select", return_value=result) as ready, \
+                    patch("time.monotonic", side_effect=[11]), patch("builtins.print"):
+                web_login.wait_for_close(20)
+                ready.assert_called_once()
+
     def test_only_named_optional_mirror(self):
         parse = web_login.browser_options
         url = "https://vpn.example.org/"

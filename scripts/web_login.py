@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import select
 import shutil
 import socketserver
 import subprocess
@@ -223,6 +224,19 @@ class DisplayHandler(socketserver.BaseRequestHandler):
             self.server.limit.release()
 
 
+def wait_for_close(deadline):
+    print("请保持终端打开。确认 aTrust 已连接后，在这里输入 q 并按回车关闭临时浏览器。",
+          flush=True)
+    while (remaining := deadline - time.monotonic()) > 0:
+        if not select.select([sys.stdin], [], [], remaining)[0]:
+            break
+        line = sys.stdin.readline()
+        if not line or line.strip().lower() == "q":
+            return
+        print("浏览器仍在运行。关闭时请输入 q 并按回车。", flush=True)
+    print("临时浏览器会话已到时。", flush=True)
+
+
 def main():
     require(sys.platform == "darwin" and sys.stdin.isatty() and sys.stdout.isatty()
             and sys.stderr.isatty(), "请在 Mac 本机终端运行。")
@@ -242,6 +256,7 @@ def main():
                 "Gateway changed during browser build")
         cid, owner = launch(docker, image, vpn_id, url)
     try:
+        deadline = time.monotonic() + 900
         code = display_code(docker, cid)
         with DisplayServer(docker, cid) as server:
             port = server.server_address[1]
@@ -250,14 +265,12 @@ def main():
             sys.path.insert(0, os.fspath(ROOT / "scripts"))
             from mac_login import reveal
             reveal(code)
-            print("请保持此终端打开。完成登录后回到此处按回车关闭临时浏览器。", flush=True)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
                 subprocess.run(["/usr/bin/open", "-b", "com.apple.ScreenSharing",
-                                f"vnc://127.0.0.1:{port}"], timeout=10, check=True)
-                import select
-                if select.select([sys.stdin], [], [], 900)[0]:
-                    sys.stdin.readline()
+                                f"vnc://127.0.0.1:{port}"], timeout=10, check=True,
+                               stdin=subprocess.DEVNULL)
+                wait_for_close(deadline)
             finally:
                 server.shutdown()
     finally:
