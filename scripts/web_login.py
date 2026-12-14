@@ -1,11 +1,15 @@
 """A temporary, isolated browser sharing only the managed gateway's network namespace."""
+import gzip
+import hashlib
 import json
 import os
 import re
 import secrets
+import shutil
 import socketserver
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -18,6 +22,11 @@ from campus_vpn_gateway.network import verify
 
 ROOT = Path(__file__).resolve().parents[1]
 LABEL = "io.github.dragonxia-ctrl.campus-vpn-gateway.browser"
+DEBIAN_ARM = "debian@sha256:2c7d65beae867ab7d97e2dac88cd42dc17224fe1bc8e763c350bc2ce34962a1f"
+LAYER = "7f1aa0b5c351d0542b2066749ed47608e5873bcdd1fd14f4df6f0a05cac02f8e"
+DIFF_ID = "dffde27e47b1a49c13d02cea2eb7f917ba25136c4d2f25dd4c09c0f74e182322"
+SOURCE = ("https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/"
+          "657d5664bd8e7d6833fa48225b8110774cc17666/bookworm/slim/oci/blobs/rootfs.tar.gz")
 
 
 def portal(host):
@@ -28,10 +37,78 @@ def portal(host):
     return "https://" + host.lower() + "/"
 
 
+def materialize(source, target):
+    """Write a single verified tar file. Never extract image paths on the host."""
+    sha = hashlib.sha256()
+    size = 0
+    with target.open("xb") as dest:
+        while data := source.read(1024 * 1024):
+            size += len(data)
+            require(size <= 128 * 1024 * 1024, "Unexpected Debian layer size")
+            sha.update(data)
+            dest.write(data)
+    require(sha.hexdigest() == DIFF_ID, "Debian filesystem digest mismatch. Build stopped")
+
+
+def from_official_archive(target):
+    archive = target.with_suffix(".gz")
+    subprocess.run(["/usr/bin/curl", "-q", "--proto", "=https", "--fail", "--show-error",
+                    "--silent", "--max-time", "180", "--retry", "1", "--max-filesize", "28144305",
+                    "--output", str(archive), SOURCE], check=True, timeout=380)
+    require(archive.stat().st_size == 28144305
+            and hashlib.sha256(archive.read_bytes()).hexdigest() == LAYER,
+            "Compressed Debian layer digest mismatch. Build stopped")
+    with gzip.open(archive, "rb") as stream:
+        materialize(stream, target)
+
+
+def arm_context(docker, tmp):
+    context = tmp / "input"
+    context.mkdir()
+    target = tmp / "rootfs.tar"
+    bundle = tmp / "base.tar"
+    try:
+        subprocess.run([*docker, "image", "inspect", DEBIAN_ARM], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=True, timeout=20)
+    except subprocess.CalledProcessError:
+        print("正在按固定摘要准备 Debian ARM64 基础镜像…", flush=True)
+        try:
+            subprocess.run([*docker, "image", "pull", "--platform=linux/arm64", DEBIAN_ARM],
+                           check=True, timeout=180)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            print("仓库下载失败，正在从 Debian 官方镜像构建仓库核对同一文件…", flush=True)
+            from_official_archive(target)
+    if not target.exists():
+        subprocess.run([*docker, "image", "save", "--output", str(bundle), DEBIAN_ARM],
+                       check=True, timeout=120)
+        with tarfile.open(bundle) as archive:
+            index = json.load(archive.extractfile("manifest.json"))
+            require(len(index) == 1 and len(index[0]["Layers"]) == 1, "Unexpected image layout")
+            entry = archive.getmember(index[0]["Layers"][0])
+            require(entry.isfile(), "Unexpected image layer")
+            with archive.extractfile(entry) as stream:
+                if stream.read(2) == b"\x1f\x8b":
+                    stream.seek(0)
+                    with gzip.GzipFile(fileobj=stream) as decoded:
+                        materialize(decoded, target)
+                else:
+                    stream.seek(0)
+                    materialize(stream, target)
+    target.rename(context / "rootfs.tar")
+    shutil.copyfile(ROOT / "browser/desktop.sh", context / "desktop.sh")
+    _, rest = (ROOT / "browser/Dockerfile").read_text().split("\n", 1)
+    (context / "Dockerfile").write_text("FROM scratch\nADD rootfs.tar /\n" + rest)
+    print("Debian ARM64 文件校验通过。", flush=True)
+    return context
+
+
 def build(docker):
     with tempfile.TemporaryDirectory() as tmp:
         file = Path(tmp) / "browser.id"
-        subprocess.run([*docker, "build", "--iidfile", str(file), str(ROOT / "browser")],
+        arch = subprocess.check_output([*docker, "version", "--format", "{{.Server.Arch}}"],
+                                       text=True, timeout=12).strip()
+        context = arm_context(docker, Path(tmp)) if arch in {"arm64", "aarch64"} else ROOT / "browser"
+        subprocess.run([*docker, "build", "--iidfile", str(file), str(context)],
                        check=True, timeout=1200, stdin=subprocess.DEVNULL)
         image = file.read_text().strip()
     require(re.fullmatch("sha256:[a-f0-9]{64}", image), "Browser build failed")

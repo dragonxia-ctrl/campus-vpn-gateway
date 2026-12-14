@@ -5,8 +5,11 @@ import subprocess
 import tempfile
 import threading
 import time
+from pathlib import Path
 
-from scripts.web_login import DisplayServer, build, display_code, launch, stop_browser
+from scripts.web_login import (
+    DisplayServer, build, display_code, from_official_archive, launch, stop_browser,
+)
 
 
 def run(*args):
@@ -53,6 +56,8 @@ def main():
             stop_browser(docker, cid, owner)
             assert run(*docker, "inspect", "-f", "{{.State.Running}}", peer) == "true"
             print("PASS browser stopped independently", flush=True)
+        from_official_archive(Path(tmp) / "reference.tar")
+        print("PASS upstream compressed and uncompressed Debian filesystem digests")
 
 
 if __name__ == "__main__":
