@@ -57,7 +57,9 @@ def main():
             assert run(*docker, "inspect", "-f", "{{.State.Running}}", peer) == "true"
             print("PASS browser stopped independently", flush=True)
         from_official_archive(Path(tmp) / "reference.tar")
+        from_official_archive(Path(tmp) / "reused.tar")
         print("PASS upstream compressed and uncompressed Debian filesystem digests")
+        print("PASS verified cache reuse")
 
 
 if __name__ == "__main__":

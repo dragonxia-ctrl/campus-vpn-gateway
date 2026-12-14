@@ -1,12 +1,45 @@
+import gzip
+import hashlib
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from campus_vpn_gateway.config import Refused
+from campus_vpn_gateway.config import Refused, Store
+from scripts import web_login
 from scripts.web_login import LABEL, launch, portal, stop_browser
 
 
 class Browser(unittest.TestCase):
+    def test_resume_and_validate_cache_before_reuse(self):
+        data = b"stand-in filesystem"
+        compressed = gzip.compress(data)
+        digest = hashlib.sha256(compressed).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = Store(root / "cache")
+            part = cache.root / (digest + ".part")
+            cache.create(part.name, compressed[:6])
+
+            def finish(args, **kwargs):
+                self.assertIn("--continue-at", args)
+                self.assertEqual(args[args.index("--output") + 1], str(part))
+                with part.open("ab") as writer:
+                    writer.write(compressed[6:])
+
+            with patch.object(web_login, "layer_cache", return_value=cache), \
+                    patch.multiple(web_login, DIFF_ID=hashlib.sha256(data).hexdigest(),
+                                   LAYER=digest, LAYER_BYTES=len(compressed)), \
+                    patch("subprocess.run", side_effect=finish) as run, patch("builtins.print"):
+                web_login.from_official_archive(root / "first.tar")
+                web_login.from_official_archive(root / "second.tar")
+                self.assertEqual((root / "second.tar").read_bytes(), data)
+                run.assert_called_once()
+                (cache.root / (digest + ".gz")).write_bytes(b"x" * len(compressed))
+                self.assertRaises(Refused, web_login.from_official_archive, root / "third.tar")
+                self.assertFalse((root / "third.tar").exists())
+
     def test_exact_https_portal_only(self):
         self.assertEqual(portal("VPN.Example.edu"), "https://vpn.example.edu/")
         for name in ("http://example.org", "vpn.example.org:8080", "vpn.example.org/auth",

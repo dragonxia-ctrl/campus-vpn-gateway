@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from campus_vpn_gateway.cli import DEFAULT
-from campus_vpn_gateway.config import Refused, Store, require
+from campus_vpn_gateway.config import Refused, Store, private, require
 from campus_vpn_gateway.container import ID, PROXY_KEYS, Container
 from campus_vpn_gateway.network import verify
 
@@ -27,6 +27,12 @@ LAYER = "7f1aa0b5c351d0542b2066749ed47608e5873bcdd1fd14f4df6f0a05cac02f8e"
 DIFF_ID = "dffde27e47b1a49c13d02cea2eb7f917ba25136c4d2f25dd4c09c0f74e182322"
 SOURCE = ("https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/"
           "657d5664bd8e7d6833fa48225b8110774cc17666/bookworm/slim/oci/blobs/rootfs.tar.gz")
+LAYER_BYTES = 28144305
+
+
+def layer_cache():
+    root = "Library/Caches" if sys.platform == "darwin" else ".cache"
+    return Store(Path.home() / root / "campus-vpn-gateway")
 
 
 def portal(host):
@@ -51,15 +57,31 @@ def materialize(source, target):
 
 
 def from_official_archive(target):
-    archive = target.with_suffix(".gz")
-    subprocess.run(["/usr/bin/curl", "-q", "--proto", "=https", "--fail", "--show-error",
-                    "--silent", "--max-time", "180", "--retry", "1", "--max-filesize", "28144305",
-                    "--output", str(archive), SOURCE], check=True, timeout=380)
-    require(archive.stat().st_size == 28144305
-            and hashlib.sha256(archive.read_bytes()).hexdigest() == LAYER,
-            "Compressed Debian layer digest mismatch. Build stopped")
-    with gzip.open(archive, "rb") as stream:
-        materialize(stream, target)
+    cache = layer_cache()
+    archive = cache.root / (LAYER + ".gz")
+    part = cache.root / (LAYER + ".part")
+    with cache.lock():
+        if not os.path.lexists(archive):
+            if not os.path.lexists(part):
+                cache.create(part.name, b"")
+            private(part)
+            if part.stat().st_size < LAYER_BYTES:
+                print("正在获取基础文件，支持断点续传…", flush=True)
+                subprocess.run(["/usr/bin/curl", "-q", "--proto", "=https", "--fail",
+                                "--show-error", "--progress-bar", "--connect-timeout", "25",
+                                "--max-time", "1500", "--continue-at", "-", "--max-filesize",
+                                str(LAYER_BYTES), "--output", str(part), SOURCE], check=True,
+                               timeout=1520)
+            if part.stat().st_size != LAYER_BYTES or hashlib.sha256(part.read_bytes()).hexdigest() != LAYER:
+                part.rename(cache.root / ("rejected-" + secrets.token_hex(8)))
+                raise Refused("Compressed Debian layer digest mismatch. Build stopped")
+            part.rename(archive)
+        private(archive)
+        require(archive.stat().st_size == LAYER_BYTES
+                and hashlib.sha256(archive.read_bytes()).hexdigest() == LAYER,
+                "Cached Debian layer digest mismatch. Build stopped")
+        with gzip.open(archive, "rb") as stream:
+            materialize(stream, target)
 
 
 def arm_context(docker, tmp):
@@ -67,10 +89,11 @@ def arm_context(docker, tmp):
     context.mkdir()
     target = tmp / "rootfs.tar"
     bundle = tmp / "base.tar"
-    try:
-        subprocess.run([*docker, "image", "inspect", DEBIAN_ARM], stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, check=True, timeout=20)
-    except subprocess.CalledProcessError:
+    cache = layer_cache().root
+    if any(os.path.lexists(cache / (LAYER + ext)) for ext in (".gz", ".part")):
+        from_official_archive(target)
+    elif subprocess.run([*docker, "image", "inspect", DEBIAN_ARM], stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, timeout=20).returncode:
         print("正在按固定摘要准备 Debian ARM64 基础镜像…", flush=True)
         try:
             subprocess.run([*docker, "image", "pull", "--platform=linux/arm64", DEBIAN_ARM],

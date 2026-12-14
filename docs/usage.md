@@ -20,6 +20,8 @@ Use the project checkout on macOS with an installed `.venv`, an `initial` host b
 
 This workflow uses the VPN container's network namespace and needs no host web callback mapping. Leave `--web-callback` off when a native client occupies the port. Do not stop system services to free the port. No changes to host browser defaults or Mac sharing settings are needed.
 
+On ARM64, the builder loads the [pinned Debian filesystem](https://github.com/docker-library/repo-info/blob/master/repos/debian/remote/bookworm-slim.md) into the local build context, so BuildKit does not need to resolve a multi-platform registry index. If the registry pull fails, it retrieves the same compressed layer from the [official image source](https://github.com/debuerreotype/docker-debian-artifacts/tree/657d5664bd8e7d6833fa48225b8110774cc17666/bookworm/slim/oci/blobs) over HTTPS. Interrupted downloads there can resume next time. Only the public base layer is cached, under the user's cache directory in `campus-vpn-gateway`. The builder checks the archived layer SHA-256 and the uncompressed filesystem SHA-256 before use. The base layer is never unpacked to the host filesystem. Keep TLS and digest verification enabled. Firefox and supporting packages still need access to the signed Debian package repositories.
+
 ## Local HTTP API
 
 Run `cvg serve` in the foreground. Its socket is `gateway.sock` under the profile. The bearer token is generated on startup and stored in `api.json`. The token changes on restart. The API never returns it. For example, from a second terminal, use the following client for the default profile. It places no secret in process arguments.
