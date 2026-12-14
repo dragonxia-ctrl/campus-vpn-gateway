@@ -14,6 +14,12 @@ On Linux ARM64 engines, `cvg image` looks up a fixed [community image manifest](
 
 **SSH contract.** Use an existing, trusted port 22 profile with the server key enrolled for its numeric address. The live session uses a fresh OpenSSH configuration and does not inherit jump hosts, multiplexing sockets or forwarding rules. Encrypted keys can be unlocked locally using an agent. Agent forwarding is disabled. The profile directory stays locked during a CLI shell, so another process cannot stop that session through this tool.
 
+## When the browser must run inside the VPN network
+
+Use the project checkout on macOS with an installed `.venv`, an `initial` host baseline and the gateway already running. Run `./browser.command vpn.example.edu` with only your institution's verified hostname. It builds an isolated Firefox image locally, using the `browser/` build context. Return at the first prompt opens a separate local display. Use its new password. Keep the terminal open during authentication. After confirming login in the VPN desktop, press Return in the terminal again to end the browser session. The temporary browser is independent of the VPN container's lifecycle. Keep the display and terminal private throughout. See the [security model](../SECURITY.md#optional-browser-for-web-authentication).
+
+This workflow uses the VPN container's network namespace and needs no host web callback mapping. Leave `--web-callback` off when a native client occupies the port. Do not stop system services to free the port. No changes to host browser defaults or Mac sharing settings are needed.
+
 ## Local HTTP API
 
 Run `cvg serve` in the foreground. Its socket is `gateway.sock` under the profile. The bearer token is generated on startup and stored in `api.json`. The token changes on restart. The API never returns it. For example, from a second terminal, use the following client for the default profile. It places no secret in process arguments.

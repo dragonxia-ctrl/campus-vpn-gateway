@@ -14,6 +14,15 @@ This tool is for authorized access to a single campus login node. It does not re
 - No background auto-login, auto-submission, forced shutdown, volume deletion, host firewall edits or system proxy installation.
 - The optional macOS `login.command` helper requires an interactive terminal. It displays the VNC credential locally, waits up to 90 seconds for Return, and opens the system Screen Sharing client with a verified loopback address. The credential is kept out of process arguments and the clipboard. Erasing the line cannot erase screenshots or terminal recordings. The existing VNC credential remains valid after the line is hidden.
 
+## Optional browser for web authentication
+
+Only use `browser.command` if your institution permits this login method. Enter the official VPN hostname, keep certificate checks enabled and stop on unfamiliar redirects or installation prompts. Never paste a sign-in URL with a token into a command. The helper has no facility to enter passwords or approve MFA. Do not use the temporary browser for general browsing.
+
+- The [Docker network namespace](https://docs.docker.com/engine/network/#container-networks) is shared with the managed VPN container. This gives Firefox a path to its loopback login service, including when a native client already uses the same port on the host. The browser can also reach other destinations available to the VPN container. The CLI's single SSH target restriction applies to the SSH path.
+- The browser runs unprivileged with a read-only root filesystem, no added devices, no bind mounts, all Linux capabilities dropped and a separate temporary profile. A pinned Debian base is used with signed distribution packages fetched at build time. The image cache and stopped container metadata, including the VPN homepage domain, can remain in Docker. Temporary profile data disappears when the browser container stops. Protect local Docker access.
+- The browser's own VNC server uses a private Unix socket inside that container. The foreground helper listens on a dynamically allocated IPv4 loopback port, forwarding only to that one display through Docker. The browser display has its own random credential, a timeout, and clipboard synchronization disabled. Local users may still reach the host port. Never expose or forward it.
+- Returning to the terminal and pressing Enter requests a graceful stop of the temporary browser by full ID and ownership label. The VPN gateway is left running. An unexpected terminal exit may leave the browser running until its timeout. Verify browser termination before leaving the machine. The tool never changes the host's web login port, TLS trust store or browser profiles.
+
 ## Reporting
 
 Use GitHub private vulnerability reporting if enabled, or contact the maintainer via the public profile. Never include login credentials, internal addresses, private job logs, session screenshots or unredacted profiles in public reports.

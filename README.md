@@ -5,7 +5,7 @@
 
 Run the Linux aTrust client in Docker and reach a single SSH and Slurm endpoint from the host. Python 3.10+, Docker and OpenSSH. No Python runtime dependencies.
 
-**开发预览** · [使用与 API](docs/usage.md) · [安全边界](SECURITY.md) · [SSH 隔离实验](docs/experiments/exp01/README.md) · [ARM64 镜像与网络检查](docs/experiments/exp02/README.md)
+**开发预览** · [使用与 API](docs/usage.md) · [安全边界](SECURITY.md) · [SSH 隔离实验](docs/experiments/exp01/README.md) · [ARM64 镜像与网络检查](docs/experiments/exp02/README.md) · [浏览器回调实验](docs/experiments/exp03/README.md)
 
 在 Mac 上保留现有网络配置，把学校的 aTrust 客户端放进 Linux 容器。只有显式使用 `cvg` 的集群 SSH 连接会请求这个通道。项目不写宿主机路由、DNS、系统代理或 SSH 配置。
 
@@ -104,6 +104,20 @@ cvg login
 1. 在自己的终端记下 8 位桌面密码，区分大小写。按回车隐藏密码并打开「屏幕共享」。不要在录屏、共享终端或开启会话记录时运行。
 2. 在连接窗口输入这 8 位密码。无需打开 Mac 的屏幕共享服务。其他平台可用 VNC 客户端打开 `cvg login` 输出的本机地址，显示密码保存在私有配置目录的 `login.secret`。
 3. 在容器桌面里打开 aTrust，按学校流程完成登录和多因素认证。不要向别人发送桌面密码、学校口令或验证码。登录窗口启动不代表集群已通。
+
+### 5. 需要浏览器认证时
+
+如果已登录成功，跳过本节。如果 Mac 原生 aTrust 仍占用浏览器回调端口，直接在 Mac 浏览器打开 VPN 页面可能会启动原生客户端。可以在项目目录运行以下命令，把示例域名换成学校官方 VPN 域名。请只填域名，不要附带登录参数。
+
+```bash
+./browser.command vpn.example.edu
+```
+
+1. 该命令需要已运行的网关和启动前的 `initial` 基线。首次使用 Docker 构建 Debian 与 Firefox ESR 镜像，需要互联网和本地磁盘空间。
+2. 记下新的 8 位桌面密码，按回车并在新弹窗中输入它。这是独立的浏览器窗口。请检查域名与证书，按学校流程登录。若页面提示安装新客户端或出现证书错误，先停下检查。
+3. 保持终端打开。确认容器内 aTrust 已连接后，回到启动浏览器的终端按回车，只关闭这次的临时浏览器。会话限时约 15 分钟。临时浏览器使用内存文件系统保存用户配置，不能用来保存下载文件。详见[网络和数据边界](SECURITY.md)。
+
+### 6. 验证集群和外网
 
 macOS 登录后运行 `cvg verify --health`。如果路由、DNS 或代理已经变化，或者关键配置无法读取，程序会在连接 SSH 前停止。检查结束后再次对比。只有确认外网和现有应用也能继续使用，才可认为这次共存验收通过。遇到异常请先查看 `cvg status`。工具不会自动关闭任何 VPN 或回滚系统配置。
 

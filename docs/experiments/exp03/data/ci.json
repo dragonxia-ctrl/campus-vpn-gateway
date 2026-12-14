@@ -1,0 +1,16 @@
+{
+  "commit": "e4e1da20a2e6c82cd55218dac056474bc5f2fb4e",
+  "job": "https://github.com/dragonxia-ctrl/campus-vpn-gateway/actions/runs/49269988334/job/151585454877",
+  "conclusion": "success",
+  "runner": [
+    "ubuntu-24.04-arm"
+  ],
+  "completed_at": "2026-12-14T10:55:56Z",
+  "selected_output": [
+    "PASS native browser build",
+    "PASS private display ready",
+    "PASS loopback transport requires VNC authentication",
+    "PASS Firefox reached only the networkless peer's loopback fixture",
+    "PASS browser stopped independently"
+  ]
+}
