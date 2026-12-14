@@ -166,15 +166,57 @@ def client_login(gateway, vpn_id, prefix):
     return link
 
 
+def login_page(link):
+    """Only offer a locale choice for the exact unsigned two-field form."""
+    escaped = html.escape(link, quote=True)
+    head = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+            '<meta name="referrer" content="no-referrer">')
+    match = re.fullmatch(r"https://vpn\.([a-z0-9.-]+)/passport/v1/public/casLogin"
+                         r"\?lang=&sfDomain=\1", link)
+    if not match:
+        return (head + '<meta http-equiv="refresh" content="0;url=' + escaped + '">').encode()
+    home = portal("vpn." + match[1])
+    chinese = escaped.replace("?lang=&amp;", "?lang=zh-CN&amp;", 1)
+    english = escaped.replace("?lang=&amp;", "?lang=en-US&amp;", 1)
+    return (head + f"""
+<title>校园 VPN · 选择登录入口</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<style>
+* {{ box-sizing:border-box }}
+body {{ margin:0; min-height:100vh; display:grid; place-items:center; background:#eef3f7;
+       font:16px/1.7 sans-serif; color:#152f44 }}
+main {{ width:min(570px,92vw); background:white; padding:38px 42px; border-radius:19px;
+       box-shadow:0 12px 42px #214b6513; border:1px solid #dce6ed }}
+small {{ color:#047466; font-weight:bold; letter-spacing:.05em }}
+h1 {{ font-size:28px; margin:12px 0 4px }}
+p {{ color:#4b6375; margin:0 0 22px }}
+a {{ display:block; text-decoration:none; color:#164561; font-size:16px; font-weight:bold;
+    border:1px solid #cbdae5; padding:12px; text-align:center; border-radius:9px }}
+.primary {{ background:#006c60; color:white; border-color:#006c60 }}
+a:hover {{ filter:brightness(.92); box-shadow:0 2px 9px #12344318 }}
+nav {{ display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:12px }}
+footer {{ margin-top:24px; font-size:14px; color:#486477 }}
+footer a {{ display:inline; padding:0; font-size:14px; text-decoration:underline; border:none }}
+</style>
+<main>
+<small>校园 VPN　/　{home[8:-1]}</small>
+<h1>选择登录入口</h1>
+<p>客户端没有指定语言。选择中文会填入 zh-CN，随后进入学校认证流程。</p>
+<a class="primary" href="{chinese}">中文登录　→</a>
+<nav><a href="{home}">学校 VPN 首页</a><a href="{english}">English</a></nav>
+<footer>如果提示参数错误，可按左上角 ← 返回，换用学校首页或
+<a href="{escaped}">原始请求</a>。请在确认学校域名后扫码。</footer>
+</main></html>""").encode("utf-8")
+
+
 def deliver_login(docker, cid, link):
     # Put the hand-off into the new browser's tmpfs via stdin, outside Docker
     # command metadata. The page is local, has no script and sends no referrer.
-    page = ('<!doctype html><meta name="referrer" content="no-referrer">'
-            '<meta http-equiv="refresh" content="0;url=' + html.escape(link, quote=True) + '">')
+    page = login_page(link)
     script = ('set -eu; umask 077; mkdir -p "$HOME"; cat > "$HOME/auth.new"; '
               'mv "$HOME/auth.new" "$HOME/auth.html"')
     proc = subprocess.run([*docker, "exec", "-i", cid, "sh", "-c", script],
-                          input=page.encode("ascii"), capture_output=True, timeout=10)
+                          input=page, capture_output=True, timeout=10)
     require(proc.returncode == 0, "无法将登录请求交给临时浏览器。")
 
 

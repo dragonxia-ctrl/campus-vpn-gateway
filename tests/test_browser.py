@@ -13,6 +13,30 @@ from scripts.web_login import LABEL, launch, portal, stop_browser
 
 
 class Browser(unittest.TestCase):
+    def test_buttons_only_for_blank_language_without_other_parameters(self):
+        from html.parser import HTMLParser
+
+        links = []
+
+        class Links(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                if tag == "a":
+                    links.append(dict(attrs)["href"])
+
+        prefix = "https://vpn.example.edu/passport/v1/public/casLogin?"
+        source = prefix + "lang=&sfDomain=example.edu"
+        page = web_login.login_page(source).decode()
+        Links().feed(page)
+        self.assertEqual(links, [source.replace("lang=", "lang=zh-CN"), "https://vpn.example.edu/",
+                                 source.replace("lang=", "lang=en-US"), source])
+        self.assertIn("中文登录", page)
+        self.assertNotIn('http-equiv="refresh"', page)
+        for other in (source + "&ticket=test", source.replace("lang=", "lang=en"),
+                      source + ".other", prefix + "other=1"):
+            content = web_login.login_page(other)
+            self.assertIn(b'http-equiv="refresh"', content)
+            self.assertNotIn(b"<a ", content)
+
     def test_public_cas_login_has_no_arbitrary_path_or_query(self):
         parse = web_login.browser_options
         self.assertEqual(parse(["VPN.example.edu", "--cas", "--tuna", "--baseline", "before"]),

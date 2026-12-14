@@ -123,6 +123,8 @@ cvg login
 
 如果 VPN 首页反复转到客户端下载页，先在 aTrust 选择统一身份认证，点一次登录并保留弹出的地址窗口。只有当学校入口使用 `https://vpn.example.edu/passport/v1/public/casLogin` 这一路径时，才使用 `./browser.command vpn.example.edu --cas`。将示例域名换成学校官方域名。脚本从网关内[客户端打开地址的记录](https://github.com/docker-easyconnect/docker-easyconnect/blob/master/docker-root/usr/bin/xdg-open)读取最后一条，核对 HTTPS、域名和路径，把原始请求发送到临时 Firefox。不要复制、截屏或分享该地址。若登录请求过期，在 aTrust 重新发起统一认证。
 
+若客户端只提供空的 `lang` 和匹配的 `sfDomain`，浏览器先显示本地选择页。点「中文登录」填入 `zh-CN`，也可选择英文、学校 VPN 首页或保留原始请求。语言格式由学校服务决定。如果页面明确提示参数错误，可后退到选择页。带其他参数的请求不会改写。
+
 **如果期间主动换过网络或 VPN 节点**，先确认外网正常、容器里的 aTrust 尚未登录，且知道网络变化的原因。此时可以保留 `initial`，为登录过程单独记录一份基线。下面的第一行只执行一次。如果变化原因不明，先排查，不要新建基线。
 
 ```bash
