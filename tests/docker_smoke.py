@@ -7,7 +7,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from campus_vpn_gateway.cluster import Cluster
+from campus_vpn_gateway.cluster import HEALTH, Cluster
 from campus_vpn_gateway.config import Config, Refused, Store
 
 
@@ -51,16 +51,16 @@ def check_transport(cluster, home, cid, public_key):
     known.write_text("192.0.2.7 " + public_key + "\n")
     assert cluster.health() == {"ssh": True, "slurm": True}
     print("PASS real OpenSSH, container socat, private fixture peer and synthetic health response")
-    known.write_text("192.0.2.7 " + (home / "fixture.pub").read_text())
-    try:
-        cluster.health()
-    except Refused as exc:
-        assert "SSH failed" in str(exc)
-    else:
-        raise AssertionError("Host key mismatch accepted")
-    known.write_text("192.0.2.7 " + public_key + "\n")
-    assert cluster.health()["ssh"]
-    print("PASS changed host key refused between two successful connections")
+    wrong = home / "other-host"
+    run("ssh-keygen", "-q", "-t", "rsa", "-b", "2048", "-N", "", "-f", str(wrong))
+    for _ in range(2):
+        known.write_text("192.0.2.7 " + wrong.with_suffix(".pub").read_text())
+        mismatch = subprocess.run([*cluster.ssh_args(), HEALTH], input=b"",
+                                  capture_output=True, timeout=35, env={**os.environ, "LC_ALL": "C"})
+        assert mismatch.returncode == 255 and b"Host key verification failed" in mismatch.stderr
+        known.write_text("192.0.2.7 " + public_key + "\n")
+        assert cluster.health()["ssh"]
+    print("PASS two host key verification failures, each followed by a successful reconnect")
     cluster.vpn.docker("exec", cid, "ip", "link", "set", "tun42", "down")
     try:
         cluster.vpn.proxy()
