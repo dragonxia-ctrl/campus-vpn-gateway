@@ -13,10 +13,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from campus_vpn_gateway.api import API, Handler, LocalServer, serve
-from campus_vpn_gateway.cli import main
+from campus_vpn_gateway.cli import doctor, main
 from campus_vpn_gateway.cluster import Cluster
 from campus_vpn_gateway.config import Config, Refused, Store
-from campus_vpn_gateway.container import LABEL
+from campus_vpn_gateway.container import LABEL, engine_check
 
 CID = "1" * 64
 NID = "2" * 64
@@ -141,6 +141,38 @@ class Gateway(unittest.TestCase):
             self.assertEqual(main(["--home", str(self.store.root), "submit",
                                    "demo", "--id", "sample01"]), 1)
 
+    def test_doctor_local_only(self):
+        calls = []
+
+        def local(argv):
+            calls.append(argv)
+            return [self.engine.context, "linux", "testid"][len(calls) - 1]
+
+        status = engine_check(local)
+        self.assertTrue(status["community_image_tag_found"])
+        self.assertNotIn("testid", str(status))
+        self.assertEqual([a[3] for a in calls[1:]], ["version", "image"])
+        self.assertIn("reference=hagb/docker-atrust:*", calls[-1])
+        self.assertRaises(Refused, engine_check, lambda args: "ssh://example.invalid")
+        with patch.dict(os.environ, {"DOCKER_HOST": "tcp://example.invalid:2376"}):
+            self.assertRaises(Refused, engine_check, self.engine)
+        self.assertEqual(self.engine.calls, [])
+
+    def test_doctor_redacts_alias_and_works_without_profile(self):
+        ssh = dict(host=self.cfg.host, user=self.cfg.user, identity=self.cfg.identity)
+        with patch("campus_vpn_gateway.cli.engine_check", side_effect=Refused("Access denied")), \
+                patch("campus_vpn_gateway.cli.from_ssh", return_value=ssh), \
+                patch("campus_vpn_gateway.cli.execute", return_value="sensitive host key") as key, \
+                patch("builtins.print"):
+            report = doctor("campus")
+            self.assertEqual(key.call_args.args[0][:2], ["ssh-keygen", "-F"])
+            self.assertEqual(main(["doctor", "--from-ssh", "campus"]), 1)
+        self.assertTrue(report["identity_private"] and report["known_host_entry"])
+        self.assertFalse(report["linux_engine"])
+        for item in (*ssh.values(), "sensitive", "campus"):
+            self.assertNotIn(item, str(report))
+        self.assertFalse((self.home / ".config").exists())
+
     def test_container_boundaries_and_stop(self):
         self.assertEqual(self.vpn.status()["state"], "absent")
         self.assertEqual(self.vpn.start(), self.vpn.start())
@@ -153,6 +185,9 @@ class Gateway(unittest.TestCase):
         self.assertEqual(argv.count("--mount"), 1)
         self.assertIn("readonly", argv[argv.index("--mount")+1])
         self.assertIn("--pull=never", argv)
+        for upper in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY"):
+            self.assertIn(upper + "=", argv)
+            self.assertIn(upper.lower() + "=", argv)
         self.assertNotIn(self.store.read("login.secret").decode().strip(), str(argv))
         self.assertNotIn(self.cfg.identity, str(argv))
         self.assertEqual(self.vpn.stop()["state"], "exited")
@@ -293,21 +328,35 @@ class Gateway(unittest.TestCase):
                 self.assertNotIn(b"ephemeral-fixture", response.read())
 
     def test_unix_listener(self):
-        path = self.home / "test.sock"
-        try:
-            listener = LocalServer(str(path), Handler)
-        except PermissionError:
-            if os.getenv("CODEX_SANDBOX_NETWORK_DISABLED") != "1":
-                raise
-            self.skipTest("Restricted local bind. Run the socketpair test and use CI for bind.")
-        with listener, socket.socket(socket.AF_UNIX) as client:
-            listener.api = self.api
+        path = self.store.root / "gateway.sock"
+        tokens = []
+
+        def exercise(listener):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            tokens.append(json.loads(self.store.read("api.json"))["token"])
             listener.timeout = 3
-            thread = threading.Thread(target=listener.handle_request)
-            thread.start()
-            client.settimeout(3)
-            client.connect(str(path))
-            client.sendall(b"GET /vpn/status HTTP/1.0\r\n\r\n")
-            self.assertIn(b"401", client.recv(256))
-            thread.join(timeout=4)
-            self.assertFalse(thread.is_alive())
+            for token, expected in [(tokens[0] if len(tokens) > 1 else "", 401), (tokens[-1], 200)]:
+                with socket.socket(socket.AF_UNIX) as client:
+                    thread = threading.Thread(target=listener.handle_request)
+                    thread.start()
+                    client.settimeout(3)
+                    client.connect(str(path))
+                    client.sendall(("GET /vpn/status HTTP/1.0\r\nAuthorization: Bearer " + token
+                                    + "\r\n\r\n").encode())
+                    response = http.client.HTTPResponse(client)
+                    response.begin()
+                    self.assertEqual(response.status, expected)
+                    self.assertNotIn(tokens[-1].encode(), response.read())
+                    thread.join(timeout=4)
+                    self.assertFalse(thread.is_alive())
+
+        with patch.object(LocalServer, "serve_forever", exercise), patch("builtins.print"):
+            for _ in range(2):
+                try:
+                    serve(self.cluster)
+                except PermissionError:
+                    if os.getenv("CODEX_SANDBOX_NETWORK_DISABLED") != "1" or tokens:
+                        raise
+                    self.skipTest("Restricted local bind. Run the socketpair test and use CI for bind.")
+                self.assertFalse(path.exists())
+        self.assertNotEqual(*tokens)

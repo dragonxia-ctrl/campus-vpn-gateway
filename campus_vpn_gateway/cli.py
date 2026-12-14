@@ -9,8 +9,8 @@ from pathlib import Path
 
 from .api import serve
 from .cluster import Cluster, from_ssh
-from .config import Config, Refused, Store, require
-from .container import execute
+from .config import Config, Refused, Store, private, require
+from .container import engine_check, execute
 
 DEFAULT = Path("~/.config/campus-vpn-gateway")
 
@@ -19,6 +19,8 @@ def parser():
     root = argparse.ArgumentParser(prog="cvg", description=__doc__)
     root.add_argument("--home", type=Path, default=DEFAULT, help="Private profile directory")
     commands = root.add_subparsers(dest="action", required=True)
+    doctor = commands.add_parser("doctor", help="Check prerequisites without starting a VPN")
+    doctor.add_argument("--from-ssh", metavar="ALIAS", help="Also inspect a trusted SSH alias locally")
     init = commands.add_parser("init", help="Read an existing SSH alias and pin an installed image")
     init.add_argument("--from-ssh", required=True, metavar="ALIAS")
     init.add_argument("--image", required=True, help="Full local Docker image ID (sha256:...)")
@@ -50,9 +52,31 @@ def parser():
     return root
 
 
+def doctor(alias):
+    """Only report status. Keep account, address, paths, key material and image IDs private."""
+    try:
+        result = engine_check()
+    except Refused as exc:
+        result = {"linux_engine": False, "docker_error": str(exc)}
+    if alias:
+        result.update(identity_private=False, known_host_entry=False)
+        try:
+            target = Config(**from_ssh(alias), image="sha256:" + "0" * 64)
+            private(target.key)
+            result["identity_private"] = True
+            known = Path.home() / ".ssh" / "known_hosts"
+            found = execute(["ssh-keygen", "-F", target.host, "-f", str(known)])
+            result["known_host_entry"] = bool(found)
+        except (OSError, Refused):
+            result["ssh_error"] = "Check SSH alias, private identity and enrolled host key"
+    return result
+
+
 def cli(args):
     store = Store(args.home)
     name = args.action
+    if name == "doctor":
+        return doctor(args.from_ssh)
     if name == "init":
         cfg = Config(**from_ssh(args.from_ssh), image=args.image, tunnel=args.tunnel,
                      web_callback=args.web_callback)
@@ -92,6 +116,8 @@ def main(argv=None):
         if isinstance(value, int):
             return value
         print(json.dumps(value, indent=2))
+        if args.action == "doctor" and ("docker_error" in value or "ssh_error" in value):
+            return 1
         return 0
     except KeyboardInterrupt:
         return 130

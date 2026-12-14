@@ -13,6 +13,7 @@ from .config import Refused, require
 LABEL = "io.github.dragonxia-ctrl.campus-vpn-gateway"
 ID = re.compile("[0-9a-f]{64}")
 BOOT = 'set -eu; PASSWORD=$(cat /run/cvg-login); test -n "$PASSWORD"; export PASSWORD; exec start.sh'
+PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY")
 
 
 def execute(args, timeout=15, stdin=None, interactive=False):
@@ -45,6 +46,24 @@ def document(raw):
     return value
 
 
+def local_endpoint(run):
+    require(not os.environ.get("DOCKER_HOST") and not os.environ.get("DOCKER_CONTEXT"),
+            "Unset Docker endpoint overrides. Use a local Docker context")
+    endpoint = run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
+    require(re.fullmatch(r"unix:///[A-Za-z0-9_./-]+", endpoint), "Only local Docker sockets allowed")
+    return endpoint
+
+
+def engine_check(run=execute):
+    """Read local engine metadata only. Never list unrelated images or fetch one."""
+    prefix = ["docker", "--host", local_endpoint(run)]
+    system = run([*prefix, "version", "--format", "{{.Server.Os}}"])
+    require(system == "linux", "Linux containers required")
+    images = run([*prefix, "image", "ls", "--filter", "reference=hagb/docker-atrust:*",
+                  "--format", "{{.ID}}"])
+    return {"linux_engine": True, "community_image_tag_found": bool(images)}
+
+
 def create_args(cfg, name, network, secret, owner):
     args = [
         "container", "create", "--pull=never", "--name", name, "--label", f"{LABEL}={owner}",
@@ -54,6 +73,9 @@ def create_args(cfg, name, network, secret, owner):
         "--mount", f"type=bind,source={secret},target=/run/cvg-login,readonly",
         "--publish", "127.0.0.1::5901", "--env", "URLWIN=1", "-it",
     ]
+    # Do not inherit proxy URLs or credentials from the Docker CLI configuration.
+    for key in PROXY_KEYS:
+        args += ["--env", key + "=", "--env", key.lower() + "="]
     if cfg.web_callback:
         args += ["--publish", "127.0.0.1:54631:54631"]
     return [*args, "--entrypoint", "/bin/sh", cfg.image, "-c", BOOT]
@@ -69,11 +91,7 @@ class Container:
         return self.run(["docker", "--host", self.endpoint, *args], **kw)
 
     def connect(self):
-        require(not os.environ.get("DOCKER_HOST") and not os.environ.get("DOCKER_CONTEXT"),
-                "Unset Docker endpoint overrides. Use a local Docker context")
-        endpoint = self.run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
-        require(re.fullmatch(r"unix:///[A-Za-z0-9_./-]+", endpoint), "Only local Docker sockets allowed")
-        self.endpoint = endpoint
+        self.endpoint = local_endpoint(self.run)
 
     def _state(self):
         self.connect()

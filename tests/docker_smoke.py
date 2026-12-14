@@ -1,4 +1,5 @@
 """End-to-end test on disposable GitHub-hosted Linux runners. No campus credentials."""
+import json
 import os
 import re
 import secrets
@@ -9,6 +10,7 @@ from pathlib import Path
 
 from campus_vpn_gateway.cluster import HEALTH, Cluster
 from campus_vpn_gateway.config import Config, Refused, Store
+from campus_vpn_gateway.container import engine_check
 
 
 def run(*args):
@@ -80,8 +82,15 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
         os.environ["HOME"] = tmp
+        os.environ["DOCKER_CONFIG"] = str(home / ".docker")
+        assert engine_check()["linux_engine"]
+        print("PASS local Docker preflight")
         iid = home / "fixture.id"
         subprocess.run(["docker", "build", "--iidfile", str(iid), "tests/fixture"], check=True)
+        proxy = {"default": {"httpProxy": "http://test.invalid", "httpsProxy": "http://test.invalid"}}
+        config = home / ".docker"
+        config.mkdir(mode=0o700, exist_ok=True)
+        (config / "config.json").write_text(json.dumps({"proxies": proxy}))
         cfg = Config(host="192.0.2.7", user="fixture", identity=str(home / "fixture"),
                      image=iid.read_text().strip(), tunnel="tun42")
         store = Store(home / "gateway")
@@ -92,6 +101,8 @@ def main():
             assert login["display"].startswith("vnc://127.0.0.1:")
             assert vpn.status()["image_matches"]
             cid = vpn.active()["Id"]
+            assert "test.invalid" not in str(vpn.active()["Config"]["Env"])
+            print("PASS Docker client proxy values excluded")
             print("PASS local image, loopback publication, isolated link")
             public_key = attach_lab(vpn, home, cfg.image, cid)
             check_transport(cluster, home, cid, public_key)
