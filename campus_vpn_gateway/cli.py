@@ -11,6 +11,7 @@ from .api import serve
 from .cluster import Cluster, from_ssh
 from .config import Config, Refused, Store, private, require
 from .container import arm64_image, engine_check, execute
+from .network import baseline, verify
 
 DEFAULT = Path("~/.config/campus-vpn-gateway")
 
@@ -23,6 +24,11 @@ def parser():
     doctor.add_argument("--from-ssh", metavar="ALIAS", help="Also inspect a trusted SSH alias locally")
     image = commands.add_parser("image", help="Inspect the pinned Linux ARM64 image without starting it")
     image.add_argument("--pull", action="store_true", help="Download only if the manifest is missing")
+    capture = commands.add_parser("baseline", help="Save private macOS network fingerprints")
+    check = commands.add_parser("verify", help="Compare macOS network settings with a baseline")
+    for action in (capture, check):
+        action.add_argument("--name", default="initial", help="Baseline name in this profile")
+    check.add_argument("--health", action="store_true", help="Also run one guarded SSH/Slurm check")
     init = commands.add_parser("init", help="Read an existing SSH alias and pin an installed image")
     init.add_argument("--from-ssh", required=True, metavar="ALIAS")
     source = init.add_mutually_exclusive_group(required=True)
@@ -32,13 +38,14 @@ def parser():
     init.add_argument("--web-callback", action="store_true", help="Also bind 127.0.0.1:54631")
     for name, purpose in [
         ("plan", "Review isolation policy offline"), ("status", "Show container state"),
-        ("start", "Create or start only this profile's container"),
         ("login", "Print the local VNC endpoint, never the password"),
         ("health", "Verify the VPN route, host key, SSH login and Slurm read access"),
         ("jobs", "Query your queue"), ("resources", "Query Slurm partitions"),
         ("shell", "Open an interactive SSH session through the VPN"),
     ]:
         commands.add_parser(name, help=purpose)
+    start = commands.add_parser("start", help="Create or start only this profile's container")
+    start.add_argument("--baseline", metavar="NAME", help="Check macOS settings before and after start")
     commands.add_parser("stop", help="Gracefully stop this profile").add_argument(
         "--confirm", action="store_true")
     api = commands.add_parser("serve", help="Start a foreground, read-only Unix socket API")
@@ -83,6 +90,10 @@ def cli(args):
         return doctor(args.from_ssh)
     if name == "image":
         return arm64_image(args.pull)
+    if name == "baseline":
+        return baseline(store, args.name)
+    if name == "verify" and not args.health:
+        return verify(store, args.name)
     if name == "init":
         image = arm64_image()["image"] if args.arm64 else args.image
         cfg = Config(**from_ssh(args.from_ssh), image=image, tunnel=args.tunnel,
@@ -100,6 +111,10 @@ def cli(args):
         serve(cluster, args.manage, args.allow_submit)
         return 0
     with store.lock():
+        if name == "start" and args.baseline is not None:
+            return verify(store, args.baseline, cluster.vpn.start)
+        if name == "verify":
+            return verify(store, args.name, cluster.health)
         if name == "shell":
             return execute(cluster.ssh_args(interactive=True), interactive=True)
         if name in ("submit", "stop", "sync"):

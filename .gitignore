@@ -12,6 +12,7 @@ dist/
 config.json
 state.json
 api.json
+baseline-*.json
 request-*.json
 control.lock
 *.input

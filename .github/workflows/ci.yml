@@ -28,6 +28,12 @@ jobs:
       - run: cvg --help
       - run: python -m unittest discover -v
       - run: python -m tests.replay --check
+      - name: Compare macOS host settings without starting Docker or SSH
+        if: runner.os == 'macOS'
+        run: |
+          profile=$(mktemp -d)
+          cvg --home "$profile" baseline
+          cvg --home "$profile" verify
 
   container:
     if: github.event_name == 'push'
