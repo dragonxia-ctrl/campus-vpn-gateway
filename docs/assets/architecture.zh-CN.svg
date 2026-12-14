@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="258" viewBox="0 0 960 258" role="img" aria-labelledby="title desc" xml:lang="zh-CN">
+  <title id="title">Slurm 队列查询的连接路径</title>
+  <desc id="desc">SSH 私钥留在本机。Docker 把连接交给容器中的 socat，绑定 aTrust 隧道后访问集群的 SSH 端口 22。</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="0.6">
+      <stop stop-color="#102440"/><stop offset="1" stop-color="#0a152a"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#16cfb0" stop-opacity=".19"/><stop offset="1" stop-color="#16cfb0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#658fcf"/><stop offset="1" stop-color="#2a4d80"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#157a79"/><stop offset="1" stop-color="#104659"/>
+    </linearGradient>
+    <linearGradient id="shield" x1="0" y1="0" x2="0.7" y2="1">
+      <stop stop-color="#a1fbe5"/><stop offset="1" stop-color="#31dbbc"/>
+    </linearGradient>
+    <style>
+      @media (max-width: 560px) {
+        .link { font-size: 25px }
+        .node { font-size: 32px }
+        .detail { font-size: 26px }
+      }
+    </style>
+  </defs>
+
+  <rect width="960" height="258" rx="20" fill="url(#sky)"/>
+  <ellipse cx="480" cy="98" rx="265" ry="155" fill="url(#halo)"/>
+
+  <!-- The two labeled links follow the SSH data path. -->
+  <g stroke-width="3" stroke-linejoin="round" stroke-linecap="round" fill="none">
+    <path d="M235 101H381l-10-8m10 8-10 8" stroke="#8dbdff"/>
+    <circle cx="235" cy="101" r="4" fill="#102440" stroke="#8dbdff"/>
+    <path d="M581 101H727l-10-8m10 8-10 8" stroke="#57dfc4"/>
+    <circle cx="581" cy="101" r="4" fill="#102440" stroke="#57dfc4"/>
+  </g>
+
+  <!-- Host terminal -->
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <ellipse cx="146" cy="150" rx="78" ry="7" fill="#061020" opacity=".5"/>
+    <rect x="83" y="45" width="126" height="89" rx="8" fill="url(#metal)" stroke="#adceff" stroke-width="2"/>
+    <rect x="89" y="51" width="114" height="77" rx="4" fill="#09172d"/>
+    <path d="M89 67h114" stroke="#3d5884"/>
+    <circle cx="98" cy="59" r="2.4" fill="#7cacf2"/>
+    <circle cx="107" cy="59" r="2.4" fill="#7cacf2"/>
+    <circle cx="116" cy="59" r="2.4" fill="#7cacf2"/>
+    <path d="m111 85 12 11-12 11m22 0h20" fill="none" stroke="#8deada" stroke-width="5"/>
+    <path d="M68 143h156q-2 7-10 7H78q-8 0-10-7Z" fill="#517bb4" stroke="#91bcff" stroke-width="1.5"/>
+    <path d="M83 133h126l15 10H68Z" fill="#93bbf3" stroke="#c1dbff" stroke-width="1.5"/>
+    <path d="M132 139h28" stroke="#3d6298" stroke-width="3"/>
+  </g>
+
+  <!-- VPN container and tunnel -->
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <path d="m480 23 65 30v75l-65 33-65-33V53Z" fill="url(#glass)" stroke="#53d9c0" stroke-width="2.5"/>
+    <path d="m480 23 65 30-65 32-65-32Z" fill="#298c88" stroke="#83f6db" stroke-width="2"/>
+    <path d="m545 53-65 32v76l65-33Z" fill="#092e42" fill-opacity=".45" stroke="#4ddbc2" stroke-width="2"/>
+    <path d="m436 43 65 31m-43-41 65 31m-65 10 65-31m-87 21 65-31" stroke="#8df3d7" opacity=".48" stroke-width="1.5"/>
+    <path d="M480 62q16 11 36 13v22q0 29-36 47-36-18-36-47V75q20-2 36-13Z" fill="#0e434b" stroke="#0e434b" stroke-width="9"/>
+    <path d="M480 62q16 11 36 13v22q0 29-36 47-36-18-36-47V75q20-2 36-13Z" fill="url(#shield)" stroke="#bcffed" stroke-width="2"/>
+    <path d="m463 101 11 11 23-25" fill="none" stroke="#0a4c50" stroke-width="7"/>
+  </g>
+
+  <!-- Login node -->
+  <g stroke="#9ec5ff" stroke-width="2" stroke-linejoin="round">
+    <ellipse cx="814" cy="153" rx="75" ry="7" fill="#061020" stroke="none" opacity=".5"/>
+    <path d="M756 61l22-23h72l22 23Z" fill="url(#metal)"/>
+    <rect x="756" y="61" width="116" height="26" rx="5" fill="#1e3d68"/>
+    <rect x="756" y="93" width="116" height="26" rx="5" fill="#1e3d68"/>
+    <rect x="756" y="125" width="116" height="26" rx="5" fill="#1e3d68"/>
+    <path d="M774 74h36m-36 32h36m-36 32h36" stroke="#8db9f5" stroke-linecap="round" stroke-width="4"/>
+    <path d="M841 74h.1m11.9 0h.1M841 106h.1m11.9 0h.1M841 138h.1m11.9 0h.1" stroke="#60eac9" stroke-width="6" stroke-linecap="round"/>
+  </g>
+
+  <g font-family="Arial, Helvetica, PingFang SC, Microsoft YaHei, sans-serif" text-anchor="middle">
+    <g class="link" font-size="21" font-weight="bold">
+      <text x="308" y="79" fill="#b6d6ff">docker exec</text>
+      <text x="654" y="79" fill="#8ff2dc">SSH · 22</text>
+    </g>
+    <g class="node" font-size="28" font-weight="bold" fill="#f4f8ff">
+      <text x="146" y="196">本机</text>
+      <text x="480" y="196">Docker 网关</text>
+      <text x="814" y="196">校园集群</text>
+    </g>
+    <g class="detail" font-size="22" fill="#bbcee8">
+      <text x="146" y="228">OpenSSH · 本地密钥</text>
+      <text x="480" y="228">socat · aTrust 隧道</text>
+      <text x="814" y="228">Slurm · 个人队列</text>
+    </g>
+  </g>
+</svg>
