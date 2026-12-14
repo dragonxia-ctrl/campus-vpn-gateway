@@ -4,6 +4,7 @@ import base64
 import json
 import ssl
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -47,17 +48,27 @@ class Policy(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
 
     def test_ssh_errors_report_only_fixed_codes(self):
+        proxy = (b"debug1: Executing proxy command: exec docker exec -i fixture "
+                 b"socat STDIO TCP4:192.0.2.7:22,so-bindtodevice=utun7,connect-timeout=10\n")
         for message, expected in [
             (b"Host key verification failed.", "host-key"),
             (b"REMOTE HOST IDENTIFICATION HAS CHANGED!", "host-key"),
             (b"signing failed: agent refused operation", "agent"),
             (b"Authentications that can continue: publickey\nPermission denied", "auth"),
             (b"Connection timed out during banner exchange", "ssh-timeout"),
-            (b"Connection closed by UNKNOWN port 65535", "ssh-connect"),
+            (b"Connection closed by UNKNOWN port 65535", "ssh-closed"),
+            (b"Connection reset by peer", "ssh-reset"),
+            (b"Network is unreachable\nConnection closed", "ssh-unreachable"),
+            (b"socat[12] E connect: Connection refused\nConnection closed", "ssh-refused"),
+            (b"socat[12] E connect: Connection timed out\nConnection closed", "tcp-timeout"),
+            (b"Remote protocol version 2.0\nOperation timed out", "ssh-handshake-timeout"),
+            (b"debug1: Offering public key: private\nConnection timed out", "ssh-auth-timeout"),
+            (b"debug1: Authenticated to server\nConnection timed out", "ssh-channel-timeout"),
+            (b"unknown early disconnect", "ssh-connect"),
             (b"Sending command: squeue\nPermission denied", "slurm"),
             (b"Remote protocol version 2.0", "ssh"),
         ]:
-            result = subprocess.CompletedProcess([], 255, b"", b"private: " + message)
+            result = subprocess.CompletedProcess([], 255, b"", proxy + b"private: " + message)
             with patch.object(panel.subprocess, "run", return_value=result) as run:
                 with self.assertRaises(panel.QueueFailure) as exc:
                     panel.queue_runner(["ssh", panel.QUEUE])
@@ -65,12 +76,32 @@ class Policy(unittest.TestCase):
                 run.assert_called_once()
 
     def test_queue_deadline_distinguishes_command_sent(self):
-        for output, code in [(None, "ssh-timeout"), (b"Sending command: squeue", "slurm-timeout")]:
+        for output, code in [
+            (None, "ssh-timeout"),
+            (b"debug1: Remote protocol version 2.0", "ssh-handshake-timeout"),
+            (b"debug1: Server accepts key", "ssh-auth-timeout"),
+            (b"debug1: Authenticated to test", "ssh-channel-timeout"),
+            (b"Sending command: squeue", "slurm-timeout"),
+        ]:
             timeout = subprocess.TimeoutExpired("private", 45, stderr=output)
             with patch.object(panel.subprocess, "run", side_effect=timeout):
                 with self.assertRaises(panel.QueueFailure) as exc:
                     panel.queue_runner(["ssh", panel.QUEUE])
                 self.assertEqual(str(exc.exception), code)
+
+    def test_retry_keeps_bound_relay_and_changes_only_time_limits(self):
+        proxy = ("-oProxyCommand=docker --host unix:///test exec -i fixture socat STDIO "
+                 "TCP4:192.0.2.7:22,so-bindtodevice=utun7,connect-timeout=10")
+        args = ["ssh", "-oConnectTimeout=15", "-oStrictHostKeyChecking=yes", proxy, HOST, panel.QUEUE]
+        with patch.object(panel.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, b"", b"")
+            panel.queue_runner(args, retry=True)
+            run.assert_called_once_with(["ssh", "-v", "-oConnectTimeout=40",
+                                         "-oStrictHostKeyChecking=yes", proxy[:-2]+"25", HOST,
+                                         panel.QUEUE], input=b"", capture_output=True, timeout=60)
+            for invalid in [args[:3]+args[4:], args[:3]+[proxy.replace(":22,", ":443,")]+args[4:]]:
+                self.assertRaises(Refused, panel.queue_runner, invalid, retry=True)
+            self.assertEqual(run.call_count, 1)
 
     def test_mac_shortcut_only_accepts_domains_and_named_profiles(self):
         script = shortcut(["first", "second"], True, "vpn.example.edu")
@@ -173,6 +204,73 @@ class Policy(unittest.TestCase):
 
 
 class Streams(unittest.IsolatedAsyncioTestCase):
+    async def test_relay_timeout_transcript_retries_through_checked_proxy(self):
+        cmd = ["docker", "--host", "unix:///test", "exec", "-i", "a"*64]
+        store = MagicMock()
+        store.config.return_value = SimpleNamespace(host=HOST, key=Path("/test/key"),
+                                                    user="test", tunnel="utun7")
+        transcript = (b"debug1: Executing proxy command: exec docker exec -i fixture "
+                      b"socat STDIO TCP4:192.0.2.7:22,so-bindtodevice=utun7,connect-timeout=10\n"
+                      b"socat[123] E connecting to AF=2 192.0.2.7:22: Connection timed out\n"
+                      b"Connection closed by UNKNOWN port 65535\r\n")
+
+        def active(vpn):
+            vpn.endpoint = cmd[2]
+            return {"Id": cmd[5]}
+
+        with patch("campus_vpn_gateway.cluster.private"), patch.object(Path, "is_file",
+                return_value=True), patch.object(panel.Container, "active", active), patch.object(
+                panel.Container, "docker", return_value=HOST + " dev utun7") as route, patch.object(
+                panel.subprocess, "run", side_effect=[
+                    subprocess.CompletedProcess([], 255, b"", transcript),
+                    subprocess.CompletedProcess([], 0, b"", b"")]) as run:
+            result = await panel.answer(b"jobs\n", store, Mock(), HOST, cmd)
+            self.assertEqual(result, {"jobs": [], "retried": True})
+            self.assertEqual(route.call_count, 2)
+            self.assertEqual(run.call_count, 2)
+            for call, limit in zip(run.call_args_list, ("10", "25")):
+                command = call.args[0]
+                self.assertIn("-oProxyCommand=" + " ".join(cmd) + " socat STDIO TCP4:" +
+                              HOST + ":22,so-bindtodevice=utun7,connect-timeout=" + limit, command)
+                self.assertEqual(command[-1], panel.QUEUE)
+                self.assertIn("-oStrictHostKeyChecking=yes", command)
+        for marker, expected in [(b"Remote protocol version 2.0", "ssh-handshake-timeout"),
+                                 (b"Host key verification failed", "host-key"),
+                                 (b"Sending command: squeue", "slurm")]:
+            self.assertEqual(panel.queue_error(transcript + marker, 255), expected)
+
+    async def test_retry_only_before_banner_and_only_once(self):
+        cmd = ["docker", "--host", "unix:///test", "exec", "-i", "a"*64]
+        args = (b"jobs\n", MagicMock(), Mock(), HOST, cmd)
+        fail = panel.QueueFailure("tcp-timeout")
+        with patch.object(panel, "queue", side_effect=[fail, {"jobs": []}]) as attempt:
+            self.assertEqual(await panel.answer(*args), {"jobs": [], "retried": True})
+            self.assertEqual([c.args[-1] for c in attempt.call_args_list], [False, True])
+        with patch.object(panel, "queue", side_effect=fail) as attempt:
+            self.assertEqual(await panel.answer(*args), {"error": "tcp-timeout"})
+            self.assertEqual(attempt.call_count, 2)
+        with patch.object(panel, "queue", side_effect=fail) as attempt:
+            self.assertEqual(await panel.answer(*args, closed=lambda: True), {"error": "tcp-timeout"})
+            attempt.assert_called_once()
+        for code in ("ssh-timeout", "ssh-handshake-timeout", "auth", "agent", "host-key",
+                     "ssh-closed", "ssh-refused", "slurm-timeout", "slurm"):
+            with patch.object(panel, "queue", side_effect=panel.QueueFailure(code)) as attempt:
+                self.assertEqual(await panel.answer(*args), {"error": code})
+                attempt.assert_called_once()
+
+    async def test_retry_rechecks_network_and_container(self):
+        cmd = ["docker", "--host", "unix:///test", "exec", "-i", "a"*64]
+        with patch.object(panel, "Cluster") as factory:
+            cluster = factory.return_value
+            cluster.cfg.host = HOST
+            cluster.vpn.active.side_effect = [{"Id": cmd[5]}, {"Id": "b"*64}]
+            cluster.jobs.side_effect = panel.QueueFailure("tcp-timeout")
+            guard = Mock()
+            with self.assertRaises(Refused):
+                await panel.answer(b"jobs\n", MagicMock(), guard, HOST, cmd)
+            self.assertEqual(guard.call_count, 4)
+            cluster.jobs.assert_called_once()
+
     async def test_control_pipe_only_accepts_read_only_actions(self):
         guard = Mock()
         store = MagicMock()
@@ -209,6 +307,22 @@ class Streams(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result, "certificate-18")
             self.assertEqual(context.return_value.wrap_bio.call_args.kwargs["server_hostname"], HOST)
             channel.write.assert_not_called()
+
+    async def test_web_relay_errors_do_not_disclose_docker_output(self):
+        helper = ("import sys; sys.stdin.buffer.read(1); "
+                  "sys.stderr.write('private socat[42] E connecting to AF=2 192.0.2.7:443: ' "
+                  "+ sys.argv[1] + '\\n'); sys.exit(1)")
+        for message, expected in [("Connection timed out", "tcp-timeout"),
+                                  ("Connection refused", "tcp-refused"),
+                                  ("No route to host", "tcp-unreachable"),
+                                  ("private diagnostic", "stream-closed")]:
+            with self.subTest(message=message):
+                result = await panel.answer(b"tls\n", None, Mock(), HOST,
+                                            [sys.executable, "-I", "-c", helper, message])
+                self.assertEqual(result, {"tls": expected})
+        with patch.object(panel, "tls_check", side_effect=asyncio.TimeoutError):
+            result = await panel.answer(b"tls\n", None, Mock(), HOST, [])
+            self.assertEqual(result, {"tls": "check-timeout"})
 
     async def test_open_stream_and_protocol_failure_are_distinct(self):
         context = ssl.create_default_context()

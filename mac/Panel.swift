@@ -24,6 +24,7 @@ struct Result: Decodable {
     let jobs: [Job]?
     let tls: String?
     let error: String?
+    let retried: Bool?
 }
 
 @MainActor
@@ -39,6 +40,9 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var queryStart = Date()
     var table: NSScrollView?
     var diagnostic = ""
+    var queuePortTimeout = false
+    var checkingBeforeLoad = false
+    var pendingPage: WKNavigation?
     var opening = Date()
     var first = ""
     var changing = false
@@ -165,6 +169,9 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         stopProgress()
         querying = false
         diagnostic = ""
+        queuePortTimeout = false
+        checkingBeforeLoad = false
+        pendingPage = nil
         table?.removeFromSuperview()
         table = nil
         page?.navigationDelegate = nil
@@ -236,22 +243,9 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                     self.querying = false
                     self.stopProgress()
                     if let tls = reply?.tls {
-                        let reasons = [
-                            "certificate-18": "自签名证书",
-                            "certificate-19": "证书链含未受信任的自签名证书",
-                            "certificate-20": "缺少可信签发机构或中间证书",
-                            "certificate-21": "无法验证证书链",
-                            "certificate-64": "证书未覆盖此 IP",
-                            "certificate-10": "证书已过期",
-                            "certificate-9": "证书还未生效",
-                            "stream-closed": "网关转发连接提前关闭",
-                            "protocol": "TLS 握手未完成",
-                            "verified": "独立 TLS 校验通过，需核对 WebKit 策略"
-                        ]
-                        self.diagnostic += " · " + (reasons[tls] ?? "无法完成校验") + " (\(tls))"
-                        self.explain(self.diagnostic + "\n未放宽证书校验。点左上角「我的队列」通过 SSH 查看自己的作业。")
+                        self.showTLS(tls)
                     } else if let rows = reply?.jobs {
-                        self.displayJobs(rows)
+                        self.displayJobs(rows, retried: reply?.retried == true)
                     } else {
                         self.queueFailed(reply?.error ?? "ssh")
                     }
@@ -323,6 +317,10 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
 
     @objc func myQueue() {
         guard !querying, let page = page else { return }
+        stopProgress()
+        pendingPage = nil
+        queuePortTimeout = false
+        diagnostic = ""
         page.isHidden = true
         page.stopLoading()
         table?.removeFromSuperview()
@@ -335,8 +333,17 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
 
     @objc func updateProgress() {
+        if pendingPage != nil {
+            let seconds = Int(-opening.timeIntervalSinceNow)
+            if seconds >= 15 {
+                checkWeb("等待网页首个响应超时")
+            } else {
+                explain("正在等待作业网页响应…   \(seconds) 秒\n等候 15 秒后会自动检查 HTTPS 连接。")
+            }
+            return
+        }
         let seconds = Int(-queryStart.timeIntervalSinceNow)
-        explain("正在查询我的 Slurm 队列…   \(seconds) 秒\n首次连接可能需要几十秒，无需重复点击。")
+        explain("正在查询我的 Slurm 队列…   \(seconds) 秒\n如果网关连接端口超时，面板会自动重试一次。")
     }
 
     func stopProgress() {
@@ -345,9 +352,18 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
 
     func queueFailed(_ code: String) {
+        queuePortTimeout = code == "tcp-timeout"
         let hints = [
-            "ssh-timeout": "SSH 连接超时。请确认 aTrust 在线，稍后点「我的队列」重试。",
-            "slurm-timeout": "SSH 已连通，等待 Slurm 返回超时。稍后点「我的队列」重试。",
+            "tcp-timeout": "校园隧道两次连接集群 22 端口均超时，尚未进行身份验证。\n可点「作业网页」检查 HTTPS 连接，遇到证书警告请停止。",
+            "ssh-timeout": "等待集群的 SSH 初始响应超时。VPN 在线时也可能发生，稍后可重试。",
+            "ssh-handshake-timeout": "已收到集群响应，SSH 握手未能及时完成。稍后可重试。",
+            "ssh-auth-timeout": "已连到集群，SSH 身份验证超时。请检查本机密钥或钥匙串提示。",
+            "ssh-channel-timeout": "身份验证成功，集群尚未打开命令通道。稍后可重试。",
+            "slurm-timeout": "队列命令已发送，等待结果超时。稍后点「我的队列」刷新。",
+            "ssh-refused": "SSH 端口拒绝连接。请核对集群登录服务是否可用。",
+            "ssh-unreachable": "网关暂时无法到达集群。请核对校园 VPN 路由和集群网络。",
+            "ssh-reset": "SSH 连接被重置。请稍后点「我的队列」重试。",
+            "ssh-closed": "SSH 连接提前关闭。请检查集群登录服务和网关状态。",
             "host-key": "无法验证集群主机密钥。请先向管理员核对主机身份，保留现有密钥记录。",
             "auth": "SSH 身份验证未通过。请确认本机已解锁所配置的密钥，并核对账号。",
             "agent": "本机 SSH 代理未能签名。请检查密钥是否已解锁。",
@@ -356,10 +372,11 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             "slurm": "集群没有正常返回队列。请确认 Slurm 可用及账号有查询权限。"
         ]
         let message = hints[code] ?? "SSH 会话未完成。请核对校园 VPN 和集群状态。"
-        explain("队列查询失败（\(code)）\n" + message)
+        let seconds = String(format: "%.1f", -queryStart.timeIntervalSinceNow)
+        explain("队列查询失败（\(code)） · \(seconds) 秒\n" + message)
     }
 
-    func displayJobs(_ rows: [Job]) {
+    func displayJobs(_ rows: [Job], retried: Bool) {
         let scroll = NSTextView.scrollableTextView()
         scroll.frame = content.bounds
         scroll.autoresizingMask = [.width, .height]
@@ -385,10 +402,12 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             }
         }
         text.string = body
+        note.stringValue = ""
         content.addSubview(scroll)
         table = scroll
         let seconds = String(format: "%.1f", -queryStart.timeIntervalSinceNow)
-        info.stringValue = "SSH 已核验  ·  查询耗时 \(seconds) 秒  ·  当前显示 \(rows.count) 条（最多 100 条）   " + diagnostic
+        let connection = retried ? "重试成功，SSH 已核验" : "SSH 已核验"
+        info.stringValue = "\(connection)  ·  查询耗时 \(seconds) 秒  ·  当前显示 \(rows.count) 条（最多 100 条）"
     }
 
     @objc func reloadPage() {
@@ -396,15 +415,80 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         table?.removeFromSuperview()
         table = nil
         diagnostic = ""
+        if queuePortTimeout, page != nil {
+            checkWeb("上次队列查询连接 22 端口超时", beforeLoad: true)
+            return
+        }
+        loadJobsPage()
+    }
+
+    func checkWeb(_ reason: String, beforeLoad: Bool = false) {
+        stopProgress()
+        pendingPage = nil
+        page?.isHidden = true
+        page?.stopLoading()
+        checkingBeforeLoad = beforeLoad
+        diagnostic = reason
+        explain(reason + "\n正在检查 443 端口和 HTTPS 证书，约 15 秒。不会发送网页登录信息。")
+        request("tls")
+    }
+
+    func showTLS(_ code: String) {
+        let beforeLoad = checkingBeforeLoad
+        checkingBeforeLoad = false
+        if beforeLoad && code == "verified" {
+            queuePortTimeout = false
+            diagnostic = ""
+            loadJobsPage()
+            return
+        }
+        let reasons = [
+            "certificate-18": "自签名证书",
+            "certificate-19": "证书链含未受信任的自签名证书",
+            "certificate-20": "缺少可信签发机构或中间证书",
+            "certificate-21": "无法验证证书链",
+            "certificate-64": "证书未覆盖此 IP",
+            "certificate-10": "证书已过期",
+            "certificate-9": "证书还未生效",
+            "tcp-timeout": "连接网页 443 端口超时",
+            "tcp-refused": "网页 443 端口拒绝连接",
+            "tcp-unreachable": "网关无法到达网页服务器",
+            "check-timeout": "未能在 15 秒内完成 HTTPS 检查",
+            "stream-closed": "网关转发连接提前关闭",
+            "protocol": "TLS 握手未完成",
+            "verified": "独立 TLS 校验通过，但网页加载失败"
+        ]
+        let hint: String
+        if code.hasPrefix("certificate-") {
+            hint = "443 端口有响应，证书未通过校验。请向管理员核对网址与证书。"
+        } else if code == "tcp-timeout" && beforeLoad {
+            hint = "两个端口均超时。请核对 aTrust 会话及集群可用性，无需修改 SSH 密钥。"
+        } else {
+            hint = "请核对校园 VPN 和作业网页状态，可点「我的队列」单独查询 SSH。"
+        }
+        diagnostic += " · " + (reasons[code] ?? "无法完成校验") + " (\(code))"
+        explain(diagnostic + "\n" + hint)
+    }
+
+    func loadJobsPage() {
         guard let page = page, let url = URL(string: "https://\(host)/jobs") else {
             reconnect()
             return
         }
-        page.isHidden = false
+        stopProgress()
+        page.isHidden = true
+        pendingPage = nil
+        page.stopLoading()
         first = ""
         opening = Date()
-        info.stringValue = "正在加载作业页…"
-        page.load(URLRequest(url: url, timeoutInterval: 30))
+        pendingPage = page.load(URLRequest(url: url, timeoutInterval: 30))
+        guard pendingPage != nil else {
+            explain("无法开始加载作业网页，请点「重新连接」。")
+            return
+        }
+        updateProgress()
+        progress = Timer.scheduledTimer(timeInterval: 1, target: self, selector: #selector(updateProgress),
+                                        userInfo: nil, repeats: true)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
@@ -420,37 +504,55 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard webView === page, !webView.isHidden else { return }
         opening = Date()
         first = ""
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard webView === page, !querying, table == nil else { return }
+        if webView.isHidden {
+            guard let pendingPage = pendingPage, pendingPage === navigation else { return }
+            self.pendingPage = nil
+            stopProgress()
+            webView.isHidden = false
+        }
         first = "开始显示 \(Int(-opening.timeIntervalSinceNow * 1000)) ms    "
+        info.stringValue = first + "正在加载页面内容…"
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === page, !webView.isHidden else { return }
         info.stringValue = first + "页面加载 \(Int(-opening.timeIntervalSinceNow * 1000)) ms    ·    " +
             (temporary ? "本次网络记录" : "登录前基线")
     }
 
-    func failed(_ error: Error) {
-        guard !querying, table == nil else { return }
+    func failed(_ webView: WKWebView, _ navigation: WKNavigation?, _ error: Error) {
+        guard webView === page, !querying, table == nil else { return }
+        if webView.isHidden {
+            guard let pendingPage = pendingPage, pendingPage === navigation else { return }
+            self.pendingPage = nil
+            stopProgress()
+        }
         let code = (error as NSError).code
-        if code == NSURLErrorCancelled || code == 102 { return }
+        if code == NSURLErrorCancelled || code == 102 {
+            if webView.isHidden { explain("网页加载已取消或跳转已被阻止。请核对学校登录方式。") }
+            return
+        }
         page?.isHidden = true
         if (-1206 ... -1200).contains(code) {
-            diagnostic = "网页安全连接失败 \(code)"
-            explain(diagnostic + "\n正在独立验证证书，不会发送网页登录信息…")
-            request("tls")
+            checkWeb("网页安全连接失败 \(code)")
+        } else if [NSURLErrorTimedOut, NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost].contains(code) {
+            checkWeb("网页连接失败 \(code)")
         } else {
             explain("页面没有加载完成（\(code)）。\n请检查 aTrust 登录状态，或点「备用网页」打开隔离 Firefox。")
         }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
-                 withError error: Error) { failed(error) }
+                 withError error: Error) { failed(webView, navigation, error) }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        failed(error)
+        failed(webView, navigation, error)
     }
 
     @objc func fallback() {

@@ -62,7 +62,7 @@ def main():
         info = dict(CFBundleIdentifier="io.github.dragonxia-ctrl.campus-panel",
                     CFBundleExecutable=binary.name, CFBundleName="集群面板",
                     CFBundleDisplayName="集群面板", CFBundlePackageType="APPL",
-                    CFBundleShortVersionString="1.0.2", CFBundleVersion="3",
+                    CFBundleShortVersionString="1.0.4", CFBundleVersion="6",
                     CVGQueueFirst=args.queue_first,
                     LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True,
                     CVGBaseline=",".join(names), NSPrincipalClass="NSApplication")

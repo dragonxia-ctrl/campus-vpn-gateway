@@ -8,6 +8,7 @@ import secrets
 import ssl
 import subprocess
 import sys
+from functools import partial
 from time import monotonic
 
 from campus_vpn_gateway.cli import DEFAULT
@@ -175,8 +176,31 @@ class QueueFailure(Exception):
     """Only fixed, non-sensitive error codes leave the SSH runner."""
 
 
+def ssh_messages(stderr):
+    # OpenSSH -v echoes the entire ProxyCommand, including socat's connect-timeout.
+    # Its arguments are configuration, never evidence that a timeout occurred.
+    return b"\n".join(line for line in (stderr or b"").lower().splitlines()
+                      if b"executing proxy command:" not in line)
+
+
+def timeout_stage(message):
+    if b"sending command:" in message:
+        return "slurm-timeout"
+    if b"authenticated to " in message:
+        return "ssh-channel-timeout"
+    if any(detail in message for detail in (
+            b"authentications that can continue", b"offering public key", b"server accepts key")):
+        return "ssh-auth-timeout"
+    if b"remote protocol version" in message:
+        return "ssh-handshake-timeout"
+    if any(b"socat[" in line and b" e connect" in line and b"timed out" in line
+           for line in message.splitlines()):
+        return "tcp-timeout"
+    return "ssh-timeout"
+
+
 def queue_error(stderr, code):
-    message = stderr.lower()
+    message = ssh_messages(stderr)
     if b"host key verification failed" in message or b"host identification has changed" in message:
         return "host-key"
     if b"sending command:" in message or (code != 255 and code > 0):
@@ -185,26 +209,43 @@ def queue_error(stderr, code):
         return "agent"
     if b"permission denied" in message and b"authentications that can continue" in message:
         return "auth"
-    if b"timed out" in message or b"timeout" in message:
-        return "ssh-timeout"
+    if b"timed out" in message or b"timeout, server " in message:
+        return timeout_stage(message)
+    if b"connection refused" in message:
+        return "ssh-refused"
+    if b"network is unreachable" in message or b"no route to host" in message:
+        return "ssh-unreachable"
+    if b"connection reset" in message:
+        return "ssh-reset"
+    if b"connection closed" in message or b"broken pipe" in message:
+        return "ssh-closed"
     if b"remote protocol version" not in message:
         return "ssh-connect"
     return "ssh"
 
 
-def queue_runner(args, timeout=15, stdin=None):
+def queue_runner(args, timeout=15, stdin=None, *, retry=False):
     if args[0] == "docker":
         return execute(args, timeout=timeout, stdin=stdin)
     require(args[0] == "ssh" and args[-1] == QUEUE and stdin is None, "Unexpected queue command")
     # Use the same host key and VPN checks as the CLI. Allow more time for a slow
     # key exchange. SSH diagnostics stay in memory, never in the pipe or on disk.
-    command = ["ssh", "-v", *["-oConnectTimeout=25" if arg == "-oConnectTimeout=15"
-                              else arg for arg in args[1:]]]
+    command = ["ssh", "-v", *args[1:]]
+    if "-oConnectTimeout=15" in command:
+        command[command.index("-oConnectTimeout=15")] = "-oConnectTimeout=40" if retry else "-oConnectTimeout=25"
+    if retry:
+        # Only lengthen the final timeout in the fixed, freshly checked proxy.
+        # Keep the container ID, destination, port and interface binding intact.
+        suffix = ",connect-timeout=10"
+        proxies = [i for i, arg in enumerate(command) if arg.startswith("-oProxyCommand=")]
+        require(len(proxies) == 1 and command[proxies[0]].endswith(suffix)
+                and ":22,so-bindtodevice=" in command[proxies[0]], "Unexpected SSH proxy")
+        i = proxies[0]
+        command[i] = command[i].removesuffix(suffix) + ",connect-timeout=25"
     try:
-        proc = subprocess.run(command, input=b"", capture_output=True, timeout=45)
+        proc = subprocess.run(command, input=b"", capture_output=True, timeout=60 if retry else 45)
     except subprocess.TimeoutExpired as exc:
-        sent = b"sending command:" in (exc.stderr or b"").lower()
-        raise QueueFailure("slurm-timeout" if sent else "ssh-timeout") from None
+        raise QueueFailure(timeout_stage(ssh_messages(exc.stderr))) from None
     except OSError:
         raise QueueFailure("ssh-local") from None
     if proc.returncode:
@@ -212,16 +253,31 @@ def queue_runner(args, timeout=15, stdin=None):
     return proc.stdout.decode(errors="replace").strip()
 
 
-def queue(store, guard, host, container_id):
+def queue(store, guard, host, container_id, retry=False):
     with store.lock():
         guard()
-        cluster = Cluster(store, store.config(), run=queue_runner)
+        cluster = Cluster(store, store.config(), run=partial(queue_runner, retry=retry))
         require(cluster.cfg.host == host and cluster.vpn.active()["Id"] == container_id,
                 "Gateway changed")
         try:
             return cluster.jobs()
         finally:
             guard()
+
+
+async def web_stream_error(child):
+    # Only classify a relay that closed before any TLS response. Never pass
+    # docker diagnostics (which can name local files and the target) to the UI.
+    for line in (await child.stderr.read(4096)).lower().splitlines():
+        if b"socat[" not in line or b" e connect" not in line:
+            continue
+        if b"timed out" in line:
+            return "tcp-timeout"
+        if b"connection refused" in line:
+            return "tcp-refused"
+        if b"network is unreachable" in line or b"no route to host" in line:
+            return "tcp-unreachable"
+    return "stream-closed"
 
 
 async def tls_check(host, command):
@@ -231,18 +287,23 @@ async def tls_check(host, command):
     channel = context.wrap_bio(incoming, outgoing, server_hostname=host)
     child = await asyncio.create_subprocess_exec(
         *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL)
+        stderr=asyncio.subprocess.PIPE)
+    received = False
     try:
         for _ in range(64):
             try:
                 channel.do_handshake()
                 return "verified"
             except ssl.SSLWantReadError:
-                child.stdin.write(outgoing.read())
-                await child.stdin.drain()
-                chunk = await child.stdout.read(16384)
+                try:
+                    child.stdin.write(outgoing.read())
+                    await child.stdin.drain()
+                    chunk = await child.stdout.read(16384)
+                except (BrokenPipeError, ConnectionResetError):
+                    chunk = b""
                 if not chunk:
-                    return "stream-closed"
+                    return "stream-closed" if received else await web_stream_error(child)
+                received = True
                 incoming.write(chunk)
         return "incomplete"
     except ssl.SSLCertVerificationError as exc:
@@ -259,17 +320,24 @@ async def tls_check(host, command):
                 await child.wait()
 
 
-async def answer(request, store, guard, host, cmd):
+async def answer(request, store, guard, host, cmd, *, closed=lambda: False):
     await asyncio.to_thread(guard)
     if request == b"jobs\n":
-        try:
-            return await asyncio.to_thread(queue, store, guard, host, cmd[5])
-        except QueueFailure as exc:
-            return {"error": str(exc)}
+        for retry in (False, True):
+            try:
+                result = await asyncio.to_thread(queue, store, guard, host, cmd[5], retry)
+                return dict(result, retried=True) if retry else result
+            except QueueFailure as exc:
+                # Retry only an explicit relay connect timeout before the SSH
+                # banner. Never retry authentication or a sent Slurm command.
+                if retry or str(exc) != "tcp-timeout" or closed():
+                    return {"error": str(exc)}
     if request == b"tls\n":
         try:
             return {"tls": await asyncio.wait_for(tls_check(host, cmd), 15)}
-        except (OSError, asyncio.TimeoutError):
+        except asyncio.TimeoutError:
+            return {"tls": "check-timeout"}
+        except OSError:
             return {"tls": "unavailable"}
     raise Refused("Unknown panel action")
 
@@ -296,7 +364,7 @@ async def run(store, baseline, start_gateway=False):
                     continue
                 if not request:
                     break
-                result = await answer(request, store, guard, host, cmd)
+                result = await answer(request, store, guard, host, cmd, closed=reader.at_eof)
                 await asyncio.to_thread(guard)
                 print(json.dumps(result), flush=True)
     finally:
