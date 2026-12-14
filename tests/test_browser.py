@@ -16,12 +16,28 @@ class Browser(unittest.TestCase):
     def test_public_cas_login_has_no_arbitrary_path_or_query(self):
         parse = web_login.browser_options
         self.assertEqual(parse(["VPN.example.edu", "--cas", "--tuna", "--baseline", "before"]),
-                         ("https://vpn.example.edu/passport/v1/public/casLogin?lang=&sfDomain=example.edu",
+                         ("https://vpn.example.edu/passport/v1/public/casLogin?",
                           True, "before"))
         for args in (["--jobs"], ["vpn.example"], ["other.example.edu"],
                      ["vpn.example.edu?code=private"], ["vpn.example.edu", "--cas"],
                      ["vpn.example.edu/path"], ["vpn.example.edu", "--domain=example.edu"]):
             self.assertRaises(Refused, parse, ["--cas", *args])
+
+    def test_only_send_matching_client_url_by_stdin(self):
+        from unittest.mock import Mock
+        prefix, _, _ = web_login.browser_options(["vpn.example.edu", "--cas"])
+        gateway = Mock()
+        for bad in ("", prefix, prefix + "a=1\nsecond", prefix + 'x="tag"',
+                    prefix.replace(".edu/", ".edu.evil.test/") + "value=1",
+                    prefix.replace("casLogin", "download") + "value=1"):
+            gateway.docker.return_value = bad
+            self.assertRaises(Refused, web_login.client_login, gateway, "a"*64, prefix)
+        gateway.docker.return_value = prefix + "lang=en&session=test-opaque"
+        link = web_login.client_login(gateway, "a"*64, prefix)
+        with patch("subprocess.run", return_value=Mock(returncode=0)) as run:
+            web_login.deliver_login(["docker"], "b"*64, link)
+            self.assertNotIn("test-opaque", repr(run.call_args.args))
+            self.assertIn(b"lang=en&amp;session=test-opaque", run.call_args.kwargs["input"])
 
     def test_jobs_only_uses_configured_target_and_checks_route(self):
         from unittest.mock import Mock

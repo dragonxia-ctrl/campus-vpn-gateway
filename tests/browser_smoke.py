@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from scripts.web_login import (
-    DisplayServer, build, display_code, from_official_archive, launch, stop_browser,
+    DisplayServer, build, deliver_login, display_code, from_official_archive, launch, stop_browser,
 )
 
 
@@ -29,8 +29,9 @@ def main():
                 "| head -1 > /tmp/request; sleep 180")
         peer = run(*docker, "run", "-d", "--pull=never", "--network=none", "--cap-drop=ALL",
                    "--entrypoint=/bin/sh", image, "-c", stub)
-        cid, owner = launch(docker, image, peer, "http://127.0.0.1:54631/check")
+        cid, owner = launch(docker, image, peer, "client-login")
         try:
+            deliver_login(docker, cid, "http://127.0.0.1:54631/check?first=1&second=2")
             assert len(display_code(docker, cid)) == 8
             print("PASS private display ready", flush=True)
             with DisplayServer(docker, cid) as server:
@@ -46,7 +47,7 @@ def main():
                     server.shutdown()
             for _ in range(40):
                 request = run(*docker, "exec", peer, "cat", "/tmp/request")
-                if request.startswith("GET /check "):
+                if request.startswith("GET /check?first=1&second=2 "):
                     break
                 time.sleep(.5)
             else:

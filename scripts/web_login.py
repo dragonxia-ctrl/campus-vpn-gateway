@@ -2,6 +2,7 @@
 import argparse
 import gzip
 import hashlib
+import html
 import json
 import os
 import re
@@ -149,10 +150,32 @@ def browser_options(args):
     if options.cas:
         require(options.cas == 1 and not options.jobs and options.host.lower().startswith("vpn."),
                 "统一认证只支持形如 vpn.example.edu 的学校域名。")
-        domain = options.host.lower()[4:]
-        portal(domain)  # Require a complete domain, not a URL or arbitrary query.
-        url += "passport/v1/public/casLogin?lang=&sfDomain=" + domain
+        portal(options.host.lower()[4:])
+        url += "passport/v1/public/casLogin?"
     return url, bool(options.tuna), names[0]
+
+
+def client_login(gateway, vpn_id, prefix):
+    # The community image's URLWIN helper displays and records the same URL.
+    # Only look at the most recent entry. Never log it or pass it as an argument.
+    script = "tail -n 1 /root/open-urls | head -c 8193"
+    link = gateway.docker("exec", vpn_id, "sh", "-c", script)
+    require(link.startswith(prefix) and len(prefix) < len(link) <= 8192
+            and re.fullmatch(r"[!-~]+", link) and not any(c in link for c in '<>"\\#'),
+            "未找到本次学校统一认证地址。请先在 aTrust 点 Log In，保留提示窗口。")
+    return link
+
+
+def deliver_login(docker, cid, link):
+    # Put the hand-off into the new browser's tmpfs via stdin, outside Docker
+    # command metadata. The page is local, has no script and sends no referrer.
+    page = ('<!doctype html><meta name="referrer" content="no-referrer">'
+            '<meta http-equiv="refresh" content="0;url=' + html.escape(link, quote=True) + '">')
+    script = ('set -eu; umask 077; mkdir -p "$HOME"; cat > "$HOME/auth.new"; '
+              'mv "$HOME/auth.new" "$HOME/auth.html"')
+    proc = subprocess.run([*docker, "exec", "-i", cid, "sh", "-c", script],
+                          input=page.encode("ascii"), capture_output=True, timeout=10)
+    require(proc.returncode == 0, "无法将登录请求交给临时浏览器。")
 
 
 def jobs_page(gateway, vpn_id):
@@ -272,10 +295,17 @@ def main():
         require(gateway.active()["Id"] == vpn_id and gateway.endpoint == docker[2],
                 "Gateway changed during browser build")
         jobs = url is None
+        link = None
         if jobs:
             url = jobs_page(gateway, vpn_id)
+        elif url.endswith("/casLogin?"):
+            link = client_login(gateway, vpn_id, url)
+            url = "client-login"
         cid, owner = launch(docker, image, vpn_id, url)
     try:
+        if link:
+            deliver_login(docker, cid, link)
+            link = None
         deadline = time.monotonic() + 900
         code = display_code(docker, cid)
         with DisplayServer(docker, cid) as server:

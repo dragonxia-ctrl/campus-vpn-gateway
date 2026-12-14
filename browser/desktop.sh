@@ -2,6 +2,14 @@
 set -eu
 umask 077
 mkdir -p "$HOME/profile" "$HOME/runtime"
+if [ "$1" = client-login ]; then
+    for i in $(seq 1 120); do
+        if [ -s "$HOME/auth.html" ]; then break; fi
+        sleep .25
+    done
+    test -s "$HOME/auth.html"
+    set -- "file://$HOME/auth.html"
+fi
 export XDG_RUNTIME_DIR="$HOME/runtime"
 LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 8 > "$HOME/code"
 tigervncpasswd -f < "$HOME/code" > "$HOME/vnc"

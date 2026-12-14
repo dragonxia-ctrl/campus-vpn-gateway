@@ -121,7 +121,7 @@ cvg login
 
 如果 Debian 下载较慢，可以运行 `./browser.command vpn.example.edu --tuna`。这个选项仅在构建时增加[清华大学镜像站](https://mirrors.tuna.tsinghua.edu.cn/help/debian/)，同时保留 Debian 官方源和安全更新源。APT 仍会校验发行版签名和软件包哈希。镜像站能看到软件包请求，构建参数不含学校域名。不要同时运行两次构建。
 
-如果 VPN 首页反复转到客户端下载页，先在 aTrust 选择统一身份认证。只在客户端给出的公开地址与 `https://vpn.example.edu/passport/v1/public/casLogin?lang=&sfDomain=example.edu` 的结构完全相同时，才使用 `./browser.command vpn.example.edu --cas`。将示例域名换成学校官方域名。脚本按该格式拼出地址，不接收自定义路径、票据或登录参数。按学校要求本人完成扫码或其他验证。
+如果 VPN 首页反复转到客户端下载页，先在 aTrust 选择统一身份认证，点一次登录并保留弹出的地址窗口。只有当学校入口使用 `https://vpn.example.edu/passport/v1/public/casLogin` 这一路径时，才使用 `./browser.command vpn.example.edu --cas`。将示例域名换成学校官方域名。脚本从网关内[客户端打开地址的记录](https://github.com/docker-easyconnect/docker-easyconnect/blob/master/docker-root/usr/bin/xdg-open)读取最后一条，核对 HTTPS、域名和路径，把原始请求发送到临时 Firefox。不要复制、截屏或分享该地址。若登录请求过期，在 aTrust 重新发起统一认证。
 
 **如果期间主动换过网络或 VPN 节点**，先确认外网正常、容器里的 aTrust 尚未登录，且知道网络变化的原因。此时可以保留 `initial`，为登录过程单独记录一份基线。下面的第一行只执行一次。如果变化原因不明，先排查，不要新建基线。
 
