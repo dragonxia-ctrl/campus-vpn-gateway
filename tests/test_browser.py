@@ -1,5 +1,6 @@
 import gzip
 import hashlib
+import io
 import json
 import tempfile
 import unittest
@@ -12,6 +13,41 @@ from scripts.web_login import LABEL, launch, portal, stop_browser
 
 
 class Browser(unittest.TestCase):
+    def test_only_named_optional_mirror(self):
+        parse = web_login.browser_options
+        url = "https://vpn.example.org/"
+        self.assertEqual(parse(["vpn.example.org"]), (url, False))
+        self.assertEqual(parse(["vpn.example.org", "--tuna"]), (url, True))
+        for args in ([], ["--tuna"], ["vpn.example.org", "--mirror=untrusted"],
+                     ["vpn.example.org", "--tuna", "--tuna"]):
+            self.assertRaises(Refused, parse, args)
+
+    def test_build_never_forwards_portal_or_sets_total_deadline(self):
+        def docker_build(args, **kwargs):
+            self.assertNotIn("timeout", kwargs)
+            self.assertEqual(args[1], "build")
+            Path(args[args.index("--iidfile") + 1]).write_text("sha256:" + "b" * 64)
+
+        with patch("subprocess.check_output", return_value="amd64"), \
+                patch("subprocess.run", side_effect=docker_build) as run:
+            for use_mirror in (False, True):
+                web_login.build(["docker"], tuna=use_mirror)
+                cmd = run.call_args.args[0]
+                self.assertEqual("CVG_APT_SOURCE=tuna" in cmd, use_mirror)
+                self.assertEqual("--build-arg" in cmd, use_mirror)
+                self.assertNotIn("vpn.example.org", " ".join(cmd))
+
+    def test_canceled_prompt_never_starts_desktop(self):
+        with patch("sys.platform", "darwin"), patch("sys.argv", ["app", "vpn.example.org"]), \
+                patch("sys.stdin", io.StringIO("")), patch("sys.stdin.isatty", return_value=True), \
+                patch("sys.stdout.isatty", return_value=True), patch("sys.stderr.isatty", return_value=True), \
+                patch.object(web_login, "Store"), patch.object(web_login, "Container"), \
+                patch.object(web_login, "verify"), patch.object(web_login, "build") as build, \
+                patch.object(web_login, "launch") as launch, patch("builtins.print"):
+            self.assertRaises(Refused, web_login.main)
+            build.assert_called_once()
+            launch.assert_not_called()
+
     def test_resume_and_validate_cache_before_reuse(self):
         data = b"stand-in filesystem"
         compressed = gzip.compress(data)

@@ -125,14 +125,21 @@ def arm_context(docker, tmp):
     return context
 
 
-def build(docker):
+def browser_options(args):
+    require(len(args) in (1, 2) and args[1:] in ([], ["--tuna"]),
+            "用法：browser.command 学校VPN域名 [--tuna]")
+    return portal(args[0]), len(args) == 2
+
+
+def build(docker, *, tuna=False):
     with tempfile.TemporaryDirectory() as tmp:
         file = Path(tmp) / "browser.id"
         arch = subprocess.check_output([*docker, "version", "--format", "{{.Server.Arch}}"],
                                        text=True, timeout=12).strip()
         context = arm_context(docker, Path(tmp)) if arch in {"arm64", "aarch64"} else ROOT / "browser"
         # Allow slow package downloads. Operators can interrupt with Ctrl-C.
-        subprocess.run([*docker, "build", "--iidfile", str(file), str(context)],
+        options = ["--build-arg", "CVG_APT_SOURCE=tuna"] if tuna else []
+        subprocess.run([*docker, "build", *options, "--iidfile", str(file), str(context)],
                        check=True, stdin=subprocess.DEVNULL)
         image = file.read_text().strip()
     require(re.fullmatch("sha256:[a-f0-9]{64}", image), "Browser build failed")
@@ -206,15 +213,16 @@ class DisplayHandler(socketserver.BaseRequestHandler):
 def main():
     require(sys.platform == "darwin" and sys.stdin.isatty() and sys.stdout.isatty()
             and sys.stderr.isatty(), "请在 Mac 本机终端运行。")
-    require(len(sys.argv) == 2, "请在命令后加上学校 VPN 域名。")
-    url = portal(sys.argv[1])
+    url, tuna = browser_options(sys.argv[1:])
     store = Store(DEFAULT)
     gateway = Container(store, store.config())
     verify(store, "initial")
     vpn_id = gateway.active()["Id"]
     docker = ["docker", "--host", gateway.endpoint]
     print("正在准备独立 Firefox。首次构建需要下载 Debian 软件包，请稍候。", flush=True)
-    image = build(docker)
+    image = build(docker, tuna=tuna)
+    print("\aFirefox 已准备好。准备登录时按回车，届时才会生成 8 位桌面密码。", flush=True)
+    require(sys.stdin.readline() == "\n", "已取消打开临时浏览器。")
     with store.lock():
         verify(store, "initial")
         require(gateway.active()["Id"] == vpn_id and gateway.endpoint == docker[2],
