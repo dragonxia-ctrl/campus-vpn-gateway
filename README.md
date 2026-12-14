@@ -5,7 +5,7 @@
 
 Run the Linux aTrust client in Docker and reach a single SSH and Slurm endpoint from the host. Python 3.10+, Docker and OpenSSH. No Python runtime dependencies.
 
-**开发预览** · [使用与 API](docs/usage.md) · [安全边界](SECURITY.md) · [可复现实验](docs/experiments/exp01/README.md)
+**开发预览** · [使用与 API](docs/usage.md) · [安全边界](SECURITY.md) · [SSH 隔离实验](docs/experiments/exp01/README.md) · [ARM64 镜像与网络检查](docs/experiments/exp02/README.md)
 
 在 Mac 上保留现有网络配置，把学校的 aTrust 客户端放进 Linux 容器。只有显式使用 `cvg` 的集群 SSH 连接会请求这个通道。项目不写宿主机路由、DNS、系统代理或 SSH 配置。
 

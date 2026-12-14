@@ -1,0 +1,16 @@
+{
+  "commit": "3585006a1c37e55376ba7b0f83b88fd8df15b191",
+  "job": "https://github.com/dragonxia-ctrl/campus-vpn-gateway/actions/runs/49266999262/job/151575216482",
+  "conclusion": "success",
+  "completed_at": "2026-12-14T10:38:47Z",
+  "runner": [
+    "ubuntu-24.04-arm"
+  ],
+  "selected_output": [
+    "PASS native ARM64 image resolution and cache reuse",
+    "PASS pinned linux/arm64 manifest and start command sha256:60a9114dc31a10b9a809ceb283697748fe325143c78689fc9300522f89af6875",
+    "PASS image remained unstarted",
+    "FEATURES [\"atrust_executable\", \"bash\", \"cat\", \"dash\", \"ip\", \"socat_device_option\", \"tigervncpasswd\", \"tigervncserver\", \"vnc_start_script\"]",
+    "PASS static image dependencies"
+  ]
+}
