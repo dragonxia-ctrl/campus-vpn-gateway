@@ -309,6 +309,11 @@ class Streams(unittest.IsolatedAsyncioTestCase):
             channel.write.assert_not_called()
 
     async def test_web_relay_errors_do_not_disclose_docker_output(self):
+        # Exercise the real TLS client with the runner's trust store. Linux CI
+        # may not have the macOS CA bundle that the panel requests explicitly.
+        context = ssl.create_default_context()
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
         helper = ("import sys; sys.stdin.buffer.read(1); "
                   "sys.stderr.write('private socat[42] E connecting to AF=2 192.0.2.7:443: ' "
                   "+ sys.argv[1] + '\\n'); sys.exit(1)")
@@ -316,9 +321,11 @@ class Streams(unittest.IsolatedAsyncioTestCase):
                                   ("Connection refused", "tcp-refused"),
                                   ("No route to host", "tcp-unreachable"),
                                   ("private diagnostic", "stream-closed")]:
-            with self.subTest(message=message):
+            with self.subTest(message=message), patch.object(
+                    panel.ssl, "create_default_context", return_value=context) as factory:
                 result = await panel.answer(b"tls\n", None, Mock(), HOST,
                                             [sys.executable, "-I", "-c", helper, message])
+                factory.assert_called_once_with(cafile="/etc/ssl/cert.pem")
                 self.assertEqual(result, {"tls": expected})
         with patch.object(panel, "tls_check", side_effect=asyncio.TimeoutError):
             result = await panel.answer(b"tls\n", None, Mock(), HOST, [])
