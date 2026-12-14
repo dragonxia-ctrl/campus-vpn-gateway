@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "campus-vpn-gateway"
+version = "0.1.0"
+description = "An isolated aTrust gateway for one SSH and Slurm endpoint"
+readme = "README.md"
+license = {file = "LICENSE"}
+authors = [{name = "dragonxia-ctrl"}]
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+cvg = "campus_vpn_gateway.cli:main"
+
+[project.urls]
+Repository = "https://github.com/dragonxia-ctrl/campus-vpn-gateway"
+
+[tool.setuptools]
+packages = ["campus_vpn_gateway"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"

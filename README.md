@@ -1,2 +1,83 @@
-# campus-vpn-gateway
-Isolate aTrust in Docker and reach a single SSH or Slurm cluster through a local CLI and Unix socket API.
+# Campus VPN Gateway
+
+[![CI](https://github.com/dragonxia-ctrl/campus-vpn-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/dragonxia-ctrl/campus-vpn-gateway/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-16675c)](LICENSE)
+
+Run the Linux aTrust client in Docker and reach a single SSH and Slurm endpoint from the host. Python 3.10+, Docker and OpenSSH. No Python runtime dependencies.
+
+**开发预览** · [使用与 API](docs/usage.md) · [安全边界](SECURITY.md) · [可复现实验](docs/experiments/exp01/README.md)
+
+在 Mac 上保留现有网络配置，把学校的 aTrust 客户端放进 Linux 容器。只有显式使用 `cvg` 的集群 SSH 连接会请求这个通道。项目不写宿主机路由、DNS、系统代理或 SSH 配置。
+
+```text
+  macOS / Linux host                              Docker network namespace
+  ┌───────────────────────────────┐               ┌─────────────────────────────┐
+  │ CLI  ─┐                       │               │ Linux aTrust    tun device  │
+  │ API  ─┴─ OpenSSH ─ ProxyCommand ─ docker exec ── socat ────────┘     │       │
+  │ local keys + known_hosts      │               └─────────────────────┼───────┘
+  └───────────────────────────────┘                                     │
+                                                       approved SSH endpoint :22
+```
+
+SSH 私钥和主机公钥检查留在本机。每次连接前都检查容器标识、网络成员、端口绑定和到目标的容器路由。转发进程再绑定指定的 VPN 网卡。检查失败就停止，程序没有直连重试分支。没有对外发布通用 SOCKS 或 HTTP 代理。
+
+**限制** · Docker Desktop 的出站流量仍可能经过宿主机 VPN。容器隔离不能保证两个 VPN 的外层链路兼容。真实学校登录、设备合规、访问授权和集群可用性需要在对应环境验证。当前版本仅支持数字 IPv4、一个目标、TCP 22，以及 Linux TUN 路由模式。
+
+## 快速开始
+
+先确认学校允许在 Linux 容器内使用官方客户端。只使用本人获授权的账号、设备和服务器。首次验证建议在无活动计算任务的时段进行。
+
+```bash
+git clone https://github.com/dragonxia-ctrl/campus-vpn-gateway.git
+cd campus-vpn-gateway
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
+cvg --help
+```
+
+### 1. 离线检查
+
+```bash
+python -m unittest discover -v
+python -m tests.replay --check
+```
+
+测试使用临时目录、模拟调度器、OpenSSH 配置解析和本机套接字。不会读取真实集群凭据、发起 VPN 登录或提交作业。
+
+### 2. 绑定已审核的本地镜像和 SSH 别名
+
+使用兼容 [docker-easyconnect](https://github.com/docker-easyconnect/docker-easyconnect) 的 aTrust GUI 镜像。先审查来源，按学校要求选择版本，核对[发布摘要和平台](https://hub.docker.com/r/hagb/docker-atrust/tags)，再自行下载或构建。网关只使用本地内容 ID，不会自动拉取或更新镜像。第三方客户端和镜像均未随本项目分发。
+
+下面的 `campus-login` 代表你已信任的 SSH 别名。准备好 `~/.ssh/known_hosts` 中的目标 IP 主机公钥。将 `ATRUST_IMAGE` 设为已审核的本地镜像引用。
+
+```bash
+IMAGE_ID=$(docker image inspect --format '{{.Id}}' "$ATRUST_IMAGE")
+cvg init --from-ssh campus-login --image "$IMAGE_ID" --tunnel utun7
+cvg plan
+```
+
+`init` 仅通过本机 `ssh -G` 读取主机、账号及第一项 IdentityFile，写入私有配置目录，不复制密钥。只使用可信 SSH 配置。请确认网卡名为容器内实际使用的设备，Mac 上的编号可能不同。需要网页回调时，初始化时加 `--web-callback`。已有配置不会被覆盖。
+
+### 3. 登录并做只读检查
+
+```bash
+cvg start
+cvg login
+```
+
+用 VNC 客户端打开输出的回环地址，从私有配置目录读取 `login.secret`，在容器桌面内按正常流程完成学校登录和多因素认证。程序不接收学校密码。登录窗口启动不代表集群已通。
+
+```bash
+cvg health
+cvg resources
+cvg jobs
+```
+
+健康检查实际验证 SSH 主机公钥、账号登录、Slurm 命令和当前用户队列。使用 `cvg shell` 打开交互式 SSH。退出 shell 后，按需运行 `cvg stop --confirm`。它只向受管容器请求优雅停止，不删除容器、网络、卷或配置。
+
+## 接口与作业
+
+`cvg serve` 启动带令牌的本地 Unix Socket API，默认只读。已审核作业需要独立启用、文件摘要匹配和请求编号。详见[配置、接口、失败恢复和验收步骤](docs/usage.md)。
+
+本项目为独立的社区工具。感谢 [docker-easyconnect](https://github.com/docker-easyconnect/docker-easyconnect)、[multi-vpn-gateway](https://github.com/coxenlab/multi-vpn-gateway) 和 [atrust-surge-bridge](https://github.com/hhh2210/atrust-surge-bridge) 提供实现参考。[MIT 许可](LICENSE)只覆盖本仓库的原创代码。

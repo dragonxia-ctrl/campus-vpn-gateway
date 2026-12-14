@@ -1,0 +1,22 @@
+{
+  "backend": "recording doubles",
+  "health": {
+    "200": 1,
+    "401": 32,
+    "409": 31
+  },
+  "submission": {
+    "lost_reply": {
+      "api_status": {
+        "409": 20
+      },
+      "recorded_sbatch_attempts": 1
+    },
+    "success": {
+      "api_status": {
+        "200": 20
+      },
+      "recorded_sbatch_attempts": 1
+    }
+  }
+}

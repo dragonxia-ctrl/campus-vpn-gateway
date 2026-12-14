@@ -1,0 +1,70 @@
+# Operator guide
+
+## One profile, one destination
+
+The default profile directory is `~/.config/campus-vpn-gateway`. Select another private directory using `cvg --home PATH COMMAND`. Keep it outside every Git checkout. Directories must be owned by the current user with mode 0700. Credentials, scripts, input files and state must be regular owner-only files, normally mode 0600. The tool never changes permissions on your existing SSH key.
+
+The generated `config.json` stores a numeric IPv4 host, username, path to a private key, full local Docker image ID, tunnel interface, optional web callback and two SHA-256 allowlists. Read and verify the file before using it. Reinitialize in a new profile when changing targets, image or callback settings. Keep a single active profile if a web login needs the fixed callback port.
+
+**Image contract.** Use a reviewed aTrust GUI build with `/bin/sh`, `start.sh`, VNC on 5901, `ip`, and `socat` with Linux SO_BINDTODEVICE support. See the [upstream usage guide](https://github.com/docker-easyconnect/docker-easyconnect/blob/master/doc/usage.md). A local Docker Engine using a Unix socket, Linux containers, a TUN device and a compatible network policy are required. Clear Docker endpoint overrides before launching. No remote Docker engine is supported.
+
+**SSH contract.** Use an existing, trusted port 22 profile with the server key enrolled for its numeric address. The live session uses a fresh OpenSSH configuration and does not inherit jump hosts, multiplexing sockets or forwarding rules. Encrypted keys can be unlocked locally using an agent. Agent forwarding is disabled. The profile directory stays locked during a CLI shell, so another process cannot stop that session through this tool.
+
+## Local HTTP API
+
+Run `cvg serve` in the foreground. Its socket is `gateway.sock` under the profile. The bearer token is generated on startup and stored in `api.json`. The token changes on restart. The API never returns it. For example, from a second terminal, use the following client for the default profile. It places no secret in process arguments.
+
+```python
+import http.client
+import json
+import socket
+from pathlib import Path
+
+profile = Path.home() / ".config/campus-vpn-gateway"
+auth = json.loads((profile / "api.json").read_text())
+conn = http.client.HTTPConnection("localhost")
+conn.sock = socket.socket(socket.AF_UNIX)
+conn.sock.settimeout(60)
+conn.sock.connect(str(profile / "gateway.sock"))
+conn.request("GET", "/vpn/status", headers={"Authorization": "Bearer " + auth["token"]})
+response = conn.getresponse()
+print(response.status, response.read().decode())
+conn.close()
+```
+
+Requests use exact paths without request bodies, browser origins or query strings. A single foreground process serializes operations. Stop it with Ctrl-C. If the socket path exists after an abnormal exit, first verify no server is using it. The program refuses to replace existing sockets.
+
+| Operation | Path | CLI | Required server mode |
+|---|---|---|---|
+| GET | `/vpn/status` | `status` | default |
+| GET | `/vpn/login` | `login` | default |
+| GET | `/vpn/health` or `/cluster/status` | `health` | default |
+| GET | `/cluster/resources` | `resources` | default |
+| GET | `/cluster/jobs` | `jobs` | default |
+| GET | `/cluster/jobs/{number}` | `progress NUMBER` | default |
+| GET | `/cluster/jobs/{number}/logs` | `logs NUMBER` | default |
+| GET | `/cluster/jobs/{number}/results` | `results NUMBER` | default |
+| POST | `/vpn/start`, `/vpn/stop` | `start`, `stop --confirm` | `--manage` |
+| POST | `/experiments/sync/{name}` | `sync NAME --confirm` | `--allow-submit` |
+| POST | `/cluster/jobs/{name}` | `submit NAME --id REQUEST --confirm` | `--allow-submit` |
+
+The job submission API requires an `Idempotency-Key` header with 8–64 letters, digits, underscores or hyphens. Status 401 means missing or wrong token, 403 means a disabled operation, 409 means a local guard or command rejected the request, and 503 indicates unavailable state. Neither a failed request nor a timeout authorizes a new submission.
+
+## Approved experiments
+
+Leave `templates` and `inputs` empty for read-only use. Read-only administrators can query the current user's queue. Enabling submission is optional and can consume billable resources. Follow the cluster's scheduling rules.
+
+1. Review a local Slurm script, including resource limits, referenced programs and output handling. Store it as `NAME.sbatch` inside the private profile. Use short lowercase names made of letters, digits, underscores and hyphens, starting with a letter. Maximum size is 64 KiB.
+2. Compute its SHA-256 locally, for example with `shasum -a 256 NAME.sbatch`. Map its name to that 64-character lowercase digest in the profile's `templates`. Restart the server after changing the profile. The script is submitted on standard input, with no request-supplied parameters.
+3. Optional input staging accepts one approved file per command. Map a private `NAME.input` of at most 16 MiB to its SHA-256 in `inputs`. Sync creates a new `cvg-input-DIGEST/data` under the SSH login directory, checks the remote hash, and refuses to replace a pre-existing directory. A partial transfer needs manual inspection. There is no directory mirroring or automatic cleanup.
+4. Job logs go to `cvg-JOBID.out` in the SSH login directory. For results, have the job write `cvg-JOBID.json` there, using `SLURM_JOB_ID`. Progress needs Slurm accounting. The gateway returns the last 16 KiB of a log or up to 64 KiB of JSON for jobs recorded locally. Keep all secrets out of outputs.
+
+**Retries.** A request is reserved before the SSH submission. If the reply is lost, query the scheduler and check your records manually. Reusing the ID cannot resend it. A different ID, a different profile, state loss or a reset can lead to a second job. Never infer completion from an empty queue. The tool does not cancel jobs.
+
+## Acceptance and recovery
+
+- First verify a permitted campus connection independently. Record whether the cluster is reachable without a second VPN, and whether the usual external services work without the campus client.
+- With only the usual host network active, start the isolated client. Complete normal authentication. Check the host routing and DNS before and after, then check `cvg health` and external service availability. Do not run both native and container campus clients simultaneously.
+- Confirm an approved test session can stop without changing the host's proxy or VPN. A missing tunnel must produce an error. Do not replace the expected tunnel with an ordinary network interface.
+- If creation is interrupted, retain `state.json`. Inspect only the generated resources and compare full IDs with the `io.github.dragonxia-ctrl.campus-vpn-gateway` label. The tool will not adopt a same-name container. After an uncertain operation, inspect status before retrying. An unresponsive container will not be forcibly killed.
+- VNC connection refused immediately after startup can mean that the GUI is still initializing. If the callback port conflicts, do not stop another application's service. If the required official login or checks are unsupported, stop and consult the campus administrator.
