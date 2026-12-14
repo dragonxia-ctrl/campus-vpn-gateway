@@ -22,6 +22,56 @@ REQUEST = (b"CONNECT 192.0.2.7:443 HTTP/1.1\r\nHost: 192.0.2.7:443\r\n"
 
 
 class Policy(unittest.TestCase):
+    def test_queue_uses_one_strict_read_only_session(self):
+        store = MagicMock()
+        store.config.return_value = SimpleNamespace(host=HOST, key=Path("/test/key"), user="test")
+        proxy = ["docker", "--host", "unix:///test", "exec", "-i", "a"*64, "socat"]
+        with patch("campus_vpn_gateway.cluster.private"), patch.object(Path, "is_file",
+                return_value=True), patch.object(panel.Container, "active",
+                return_value={"Id": proxy[5]}), patch.object(panel.Container, "proxy",
+                return_value=proxy), patch.object(panel.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, b"13|PENDING|0:00\n", b"private")
+            result = panel.queue(store, Mock(), HOST, proxy[5])
+            self.assertEqual(result, {"jobs": [{"id": "13", "state": "PENDING", "elapsed": "0:00"}]})
+            run.assert_called_once()
+            command = run.call_args.args[0]
+            self.assertEqual(command[-1], panel.QUEUE)
+            self.assertIn("-oStrictHostKeyChecking=yes", command)
+            self.assertIn("-oForwardAgent=no", command)
+            self.assertIn("-oBatchMode=yes", command)
+            self.assertIn("-oConnectTimeout=25", command)
+            self.assertIn("-oProxyCommand=" + " ".join(proxy), command)
+            self.assertEqual(run.call_args.kwargs, dict(input=b"", timeout=45, capture_output=True))
+            for args, stdin in [(["ssh", "other"], None), (command, b"data"), (["sh"], None)]:
+                self.assertRaises(Refused, panel.queue_runner, args, stdin=stdin)
+            self.assertEqual(run.call_count, 1)
+
+    def test_ssh_errors_report_only_fixed_codes(self):
+        for message, expected in [
+            (b"Host key verification failed.", "host-key"),
+            (b"REMOTE HOST IDENTIFICATION HAS CHANGED!", "host-key"),
+            (b"signing failed: agent refused operation", "agent"),
+            (b"Authentications that can continue: publickey\nPermission denied", "auth"),
+            (b"Connection timed out during banner exchange", "ssh-timeout"),
+            (b"Connection closed by UNKNOWN port 65535", "ssh-connect"),
+            (b"Sending command: squeue\nPermission denied", "slurm"),
+            (b"Remote protocol version 2.0", "ssh"),
+        ]:
+            result = subprocess.CompletedProcess([], 255, b"", b"private: " + message)
+            with patch.object(panel.subprocess, "run", return_value=result) as run:
+                with self.assertRaises(panel.QueueFailure) as exc:
+                    panel.queue_runner(["ssh", panel.QUEUE])
+                self.assertEqual(str(exc.exception), expected)
+                run.assert_called_once()
+
+    def test_queue_deadline_distinguishes_command_sent(self):
+        for output, code in [(None, "ssh-timeout"), (b"Sending command: squeue", "slurm-timeout")]:
+            timeout = subprocess.TimeoutExpired("private", 45, stderr=output)
+            with patch.object(panel.subprocess, "run", side_effect=timeout):
+                with self.assertRaises(panel.QueueFailure) as exc:
+                    panel.queue_runner(["ssh", panel.QUEUE])
+                self.assertEqual(str(exc.exception), code)
+
     def test_mac_shortcut_only_accepts_domains_and_named_profiles(self):
         script = shortcut(["first", "second"], True, "vpn.example.edu")
         self.assertIn("for profile in first second", script)
@@ -138,8 +188,11 @@ class Streams(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(Refused):
                     await panel.answer(invalid, store, guard, HOST, cmd)
             cluster.jobs.assert_called_once_with()
-            cluster.jobs.side_effect = Refused("SSH failed. Private address")
-            self.assertEqual(await panel.answer(b"jobs\n", store, guard, HOST, cmd), {"error": "ssh"})
+            cluster.jobs.side_effect = panel.QueueFailure("auth")
+            self.assertEqual(await panel.answer(b"jobs\n", store, guard, HOST, cmd), {"error": "auth"})
+            cluster.jobs.side_effect = Refused("Host network changed")
+            with self.assertRaises(Refused):
+                await panel.answer(b"jobs\n", store, guard, HOST, cmd)
             cluster.vpn.active.return_value = {"Id": "b"*64}
             with self.assertRaises(Refused):
                 await panel.answer(b"jobs\n", store, guard, HOST, cmd)

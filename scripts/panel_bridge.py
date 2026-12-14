@@ -6,13 +6,14 @@ import json
 import os
 import secrets
 import ssl
+import subprocess
 import sys
 from time import monotonic
 
 from campus_vpn_gateway.cli import DEFAULT
-from campus_vpn_gateway.cluster import Cluster
+from campus_vpn_gateway.cluster import QUEUE, Cluster
 from campus_vpn_gateway.config import Refused, Store, require, valid_name
-from campus_vpn_gateway.container import Container
+from campus_vpn_gateway.container import Container, execute
 from campus_vpn_gateway.network import observe, verify
 
 
@@ -170,10 +171,51 @@ class Bridge:
         await asyncio.gather(*pending, return_exceptions=True)
 
 
+class QueueFailure(Exception):
+    """Only fixed, non-sensitive error codes leave the SSH runner."""
+
+
+def queue_error(stderr, code):
+    message = stderr.lower()
+    if b"host key verification failed" in message or b"host identification has changed" in message:
+        return "host-key"
+    if b"sending command:" in message or (code != 255 and code > 0):
+        return "slurm"
+    if b"signing failed" in message or b"agent refused operation" in message:
+        return "agent"
+    if b"permission denied" in message and b"authentications that can continue" in message:
+        return "auth"
+    if b"timed out" in message or b"timeout" in message:
+        return "ssh-timeout"
+    if b"remote protocol version" not in message:
+        return "ssh-connect"
+    return "ssh"
+
+
+def queue_runner(args, timeout=15, stdin=None):
+    if args[0] == "docker":
+        return execute(args, timeout=timeout, stdin=stdin)
+    require(args[0] == "ssh" and args[-1] == QUEUE and stdin is None, "Unexpected queue command")
+    # Use the same host key and VPN checks as the CLI. Allow more time for a slow
+    # key exchange. SSH diagnostics stay in memory, never in the pipe or on disk.
+    command = ["ssh", "-v", *["-oConnectTimeout=25" if arg == "-oConnectTimeout=15"
+                              else arg for arg in args[1:]]]
+    try:
+        proc = subprocess.run(command, input=b"", capture_output=True, timeout=45)
+    except subprocess.TimeoutExpired as exc:
+        sent = b"sending command:" in (exc.stderr or b"").lower()
+        raise QueueFailure("slurm-timeout" if sent else "ssh-timeout") from None
+    except OSError:
+        raise QueueFailure("ssh-local") from None
+    if proc.returncode:
+        raise QueueFailure(queue_error(proc.stderr, proc.returncode))
+    return proc.stdout.decode(errors="replace").strip()
+
+
 def queue(store, guard, host, container_id):
     with store.lock():
         guard()
-        cluster = Cluster(store, store.config())
+        cluster = Cluster(store, store.config(), run=queue_runner)
         require(cluster.cfg.host == host and cluster.vpn.active()["Id"] == container_id,
                 "Gateway changed")
         try:
@@ -222,10 +264,8 @@ async def answer(request, store, guard, host, cmd):
     if request == b"jobs\n":
         try:
             return await asyncio.to_thread(queue, store, guard, host, cmd[5])
-        except Refused as exc:
-            if not str(exc).startswith("SSH failed"):
-                raise
-            return {"error": "ssh"}
+        except QueueFailure as exc:
+            return {"error": str(exc)}
     if request == b"tls\n":
         try:
             return {"tls": await asyncio.wait_for(tls_check(host, cmd), 15)}

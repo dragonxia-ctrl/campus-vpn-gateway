@@ -37,6 +37,8 @@ The panel checks the saved host network baseline at startup. When a user explici
 
 Only the parent process can request the fixed queue query or TLS diagnostic through its private stdin pipe. Neither is an HTTP endpoint or exposed through a web scripting bridge. Queue results are rendered in a native text view. The independent TLS diagnostic uses the host CA bundle and checks the configured IP address. It does not install trust anchors, override WebKit errors or send an HTTP request. A valid SSH key alone does not establish trust in a separate HTTPS service.
 
+With `--queue-first`, starting or reconnecting the panel requests one personal queue query without navigating to the website. The host-side bridge inherits the login session's SSH agent socket path when available. OpenSSH still uses only the configured identity, verifies the known host key and disables agent forwarding. No agent socket is mounted in Docker. The panel keeps SSH diagnostic output in process memory for error classification, returns only fixed failure codes and never automatically retries authentication.
+
 ## Reporting
 
 Use GitHub private vulnerability reporting if enabled, or contact the maintainer via the public profile. Never include login credentials, internal addresses, private job logs, session screenshots or unredacted profiles in public reports.

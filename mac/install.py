@@ -34,6 +34,8 @@ def main():
     parser.add_argument("--baseline", default="initial")
     parser.add_argument("--alternate-baseline")
     parser.add_argument("--cas-host")
+    parser.add_argument("--queue-first", action="store_true",
+                        help="Open the read-only SSH queue before loading any website")
     parser.add_argument("--tuna", action="store_true")
     parser.add_argument("--out", type=Path, default=Path.home() / "Desktop")
     args = parser.parse_args()
@@ -60,7 +62,8 @@ def main():
         info = dict(CFBundleIdentifier="io.github.dragonxia-ctrl.campus-panel",
                     CFBundleExecutable=binary.name, CFBundleName="集群面板",
                     CFBundleDisplayName="集群面板", CFBundlePackageType="APPL",
-                    CFBundleShortVersionString="1.0.1", CFBundleVersion="2",
+                    CFBundleShortVersionString="1.0.2", CFBundleVersion="3",
+                    CVGQueueFirst=args.queue_first,
                     LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True,
                     CVGBaseline=",".join(names), NSPrincipalClass="NSApplication")
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))

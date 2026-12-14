@@ -35,6 +35,8 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var input: Pipe?
     var responses: Pipe?
     var querying = false
+    var progress: Timer?
+    var queryStart = Date()
     var table: NSScrollView?
     var diagnostic = ""
     var opening = Date()
@@ -46,6 +48,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     let note = NSTextField(wrappingLabelWithString: "")
     let root = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("campus-vpn-gateway")
     let baseline = Bundle.main.object(forInfoDictionaryKey: "CVGBaseline") as? String ?? "initial"
+    let queueFirst = Bundle.main.object(forInfoDictionaryKey: "CVGQueueFirst") as? Bool ?? false
 
     func button(_ label: String, _ icon: String, _ action: Selector) -> NSButton {
         let b = NSButton(title: label, target: self, action: action)
@@ -78,7 +81,8 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         window.minSize = NSSize(width: 1000, height: 500)
         window.isReleasedWhenClosed = false
         let refresh = button("作业网页", "globe", #selector(reloadPage))
-        refresh.keyEquivalent = "r"
+        let jobs = button("我的队列", "list.bullet.rectangle", #selector(myQueue))
+        (queueFirst ? jobs : refresh).keyEquivalent = "r"
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let header = NSStackView(views: [
@@ -90,7 +94,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         if Bundle.main.url(forResource: "CampusLogin", withExtension: "command") != nil {
             header.insertArrangedSubview(button("统一认证", "qrcode", #selector(campusLogin)), at: 6)
         }
-        header.insertArrangedSubview(button("我的队列", "list.bullet.rectangle", #selector(myQueue)), at: 0)
+        header.insertArrangedSubview(jobs, at: 0)
         header.spacing = 7
         let footer = NSTextField(labelWithString: "关闭窗口只退出面板，保留 VPN")
         footer.textColor = .secondaryLabelColor
@@ -142,6 +146,11 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             "PATH": "/Applications/Docker.app/Contents/Resources/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             "LANG": "en_US.UTF-8"
         ]
+        // Only the local OpenSSH client needs agent access. No forwarding or mount.
+        if tool == "python", let socket = ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"],
+           socket.hasPrefix("/") {
+            p.environment?["SSH_AUTH_SOCK"] = socket
+        }
         p.standardError = FileHandle.nullDevice
         p.standardOutput = FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
@@ -153,6 +162,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         try? input?.fileHandleForWriting.close()
         input = nil
         responses = nil
+        stopProgress()
         querying = false
         diagnostic = ""
         table?.removeFromSuperview()
@@ -224,6 +234,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                 if let session = session { self.show(session); return }
                 if self.querying {
                     self.querying = false
+                    self.stopProgress()
                     if let tls = reply?.tls {
                         let reasons = [
                             "certificate-18": "自签名证书",
@@ -242,7 +253,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                     } else if let rows = reply?.jobs {
                         self.displayJobs(rows)
                     } else {
-                        self.explain("SSH 队列查询没有成功。\n请核对 aTrust、SSH 账号和已登记的主机密钥。")
+                        self.queueFailed(reply?.error ?? "ssh")
                     }
                     return
                 }
@@ -289,6 +300,10 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         v.navigationDelegate = self
         content.addSubview(v)
         page = v
+        if queueFirst {
+            myQueue()
+            return
+        }
         reloadPage()
         info.stringValue = "网关就绪 \(session.ready_ms) ms    正在加载作业页…"
     }
@@ -301,6 +316,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             readBridge(p, output)
         } catch {
             querying = false
+            stopProgress()
             explain("连接已关闭。请点「重新连接」。")
         }
     }
@@ -311,8 +327,36 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         page.stopLoading()
         table?.removeFromSuperview()
         table = nil
-        explain("正在通过 SSH 读取我的 Slurm 队列…")
+        queryStart = Date()
+        updateProgress()
+        progress = Timer.scheduledTimer(timeInterval: 1, target: self, selector: #selector(updateProgress),
+                                        userInfo: nil, repeats: true)
         request("jobs")
+    }
+
+    @objc func updateProgress() {
+        let seconds = Int(-queryStart.timeIntervalSinceNow)
+        explain("正在查询我的 Slurm 队列…   \(seconds) 秒\n首次连接可能需要几十秒，无需重复点击。")
+    }
+
+    func stopProgress() {
+        progress?.invalidate()
+        progress = nil
+    }
+
+    func queueFailed(_ code: String) {
+        let hints = [
+            "ssh-timeout": "SSH 连接超时。请确认 aTrust 在线，稍后点「我的队列」重试。",
+            "slurm-timeout": "SSH 已连通，等待 Slurm 返回超时。稍后点「我的队列」重试。",
+            "host-key": "无法验证集群主机密钥。请先向管理员核对主机身份，保留现有密钥记录。",
+            "auth": "SSH 身份验证未通过。请确认本机已解锁所配置的密钥，并核对账号。",
+            "agent": "本机 SSH 代理未能签名。请检查密钥是否已解锁。",
+            "ssh-local": "无法运行本机 SSH 客户端。",
+            "ssh-connect": "没有收到集群 SSH 响应。请核对 aTrust 登录状态和集群连通性。",
+            "slurm": "集群没有正常返回队列。请确认 Slurm 可用及账号有查询权限。"
+        ]
+        let message = hints[code] ?? "SSH 会话未完成。请核对校园 VPN 和集群状态。"
+        explain("队列查询失败（\(code)）\n" + message)
     }
 
     func displayJobs(_ rows: [Job]) {
@@ -343,7 +387,8 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         text.string = body
         content.addSubview(scroll)
         table = scroll
-        info.stringValue = "SSH 已核验  ·  当前显示 \(rows.count) 条（最多 100 条）   " + diagnostic
+        let seconds = String(format: "%.1f", -queryStart.timeIntervalSinceNow)
+        info.stringValue = "SSH 已核验  ·  查询耗时 \(seconds) 秒  ·  当前显示 \(rows.count) 条（最多 100 条）   " + diagnostic
     }
 
     @objc func reloadPage() {
