@@ -133,9 +133,11 @@ The installer creates **集群面板.app** on the Desktop and leaves existing co
 
 - `--alternate-baseline before-login` allows a second saved network at startup. The panel keeps the matching baseline throughout the session. Only accept a one-time network change if you recognize it. This in-memory comparison cannot verify earlier changes.
 - `--cas-host vpn.example.edu` adds the **统一认证** button for compatible schools. Keep this personal build private. `--tuna` affects only the Firefox build.
-- The queue displays wait time. For `ssh-timeout`, check aTrust. `slurm-timeout` means SSH sent the command and the response timed out. For `auth` or `agent`, check the account and locally unlocked key. The SSH agent is never forwarded. For `host-key`, verify the server with your administrator before retrying.
+- If the relay times out connecting to port 22 before SSH starts, the panel rechecks the gateway and VPN route and retries once. `tcp-timeout` means both attempts timed out (10 s, then 25 s). Check whether the login node accepts SSH over the campus VPN. An HTTPS response on port 443 alone cannot confirm this.
+- `ssh-timeout` means the panel timed out waiting for the first SSH response. `slurm-timeout` means SSH sent the queue command but the result took too long. The panel never retries authentication or a command it has sent.
+- For `auth` or `agent`, check the account and locally unlocked key. The SSH agent is never forwarded. For `host-key`, verify the server with your administrator before retrying.
 - The native panel has no 15-minute timer. VPN and site sessions can still expire. Page timing includes the server and page resources. It cannot isolate VPN latency.
-- WebKit accepts one HTTPS origin. On a TLS error the panel checks the handshake and IP against the host CA bundle without sending a web request. Ask the administrator for the supported hostname and certificate. Never bypass warnings. **我的队列** still works independently over SSH.
+- WebKit accepts one HTTPS origin. After a queue `tcp-timeout`, clicking **作业网页** first checks port 443 and the TLS certificate. The panel also runs this check on a TLS error or if the page hasn't started loading after 15 seconds. The check verifies the IP against the host CA bundle and sends no HTTP request. If certificate validation fails, ask the administrator for the supported hostname and certificate. Never bypass warnings. **我的队列** uses SSH independently.
 - For cross-site sign-in, **备用网页** opens the temporary Firefox browser. You can also run `./browser.command --jobs` after VPN login. This checks the route at launch and sets the initial page only. The browser can reach other sites and the portal may offer actions that modify jobs.
 
 </details>
