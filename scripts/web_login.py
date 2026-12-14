@@ -1,0 +1,153 @@
+"""A temporary, isolated browser sharing only the managed gateway's network namespace."""
+import json
+import os
+import re
+import secrets
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from campus_vpn_gateway.cli import DEFAULT
+from campus_vpn_gateway.config import Refused, Store, require
+from campus_vpn_gateway.container import ID, PROXY_KEYS, Container
+from campus_vpn_gateway.network import verify
+
+ROOT = Path(__file__).resolve().parents[1]
+LABEL = "io.github.dragonxia-ctrl.campus-vpn-gateway.browser"
+
+
+def portal(host):
+    labels = host.split(".")
+    require(len(host) <= 253 and len(labels) >= 2 and labels[-1].isalpha() and all(
+        re.fullmatch("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part)
+        for part in labels), "只填学校官方 VPN 域名，不要填完整网址、端口或认证链接。")
+    return "https://" + host.lower() + "/"
+
+
+def build(docker):
+    with tempfile.TemporaryDirectory() as tmp:
+        file = Path(tmp) / "browser.id"
+        subprocess.run([*docker, "build", "--iidfile", str(file), str(ROOT / "browser")],
+                       check=True, timeout=1200, stdin=subprocess.DEVNULL)
+        image = file.read_text().strip()
+    require(re.fullmatch("sha256:[a-f0-9]{64}", image), "Browser build failed")
+    return image
+
+
+def launch(docker, image, vpn_id, url):
+    require(ID.fullmatch(vpn_id), "Invalid gateway ID")
+    owner = secrets.token_hex(16)
+    flags = ["--label", LABEL + "=" + owner, "--read-only", "--user=10001:10001",
+             "--cap-drop=ALL", "--security-opt=no-new-privileges", "--init", "--restart=no",
+             "--network=container:" + vpn_id, "--log-driver=none", "--pids-limit=384",
+             "--memory=1536m", "--cpus=2", "--shm-size=256m",
+             "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777"]
+    for key in PROXY_KEYS:
+        flags.extend(["--env", key + "=", "--env", key.lower() + "="])
+    args = [*docker, "run", "-d", "--pull=never", *flags, image, url]
+    cid = subprocess.check_output(args, text=True, timeout=35, stdin=subprocess.DEVNULL).strip()
+    require(ID.fullmatch(cid), "Cannot identify browser")
+    return cid, owner
+
+
+def display_code(docker, cid):
+    for _ in range(40):
+        result = subprocess.run([*docker, "exec", cid, "sh", "-c",
+                                 'test -e "$HOME/ready" && cat "$HOME/code"'],
+                                capture_output=True, timeout=5)
+        if result.returncode == 0:
+            code = result.stdout.decode("ascii")
+            require(re.fullmatch("[a-zA-Z0-9]{8}", code), "Invalid temporary code")
+            return code
+        if b"not running" in result.stderr:
+            break
+        time.sleep(.5)
+    raise Refused("临时浏览器未就绪。原有 VPN 不受此操作控制。")
+
+
+def stop_browser(docker, cid, owner):
+    raw = subprocess.check_output([*docker, "inspect", "--type", "container", cid], timeout=10)
+    info = json.loads(raw)[0]
+    require(info["Id"] == cid and info["Config"]["Labels"].get(LABEL) == owner,
+            "Browser ownership mismatch")
+    if info["State"]["Running"]:
+        subprocess.run([*docker, "stop", "--time=-1", cid], timeout=25, check=True,
+                       stdout=subprocess.DEVNULL)
+
+
+class DisplayServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+
+    def __init__(self, docker, cid):
+        self.command = [*docker, "exec", "-i", cid, "socat", "STDIO",
+                        "UNIX-CONNECT:/tmp/browser/display.sock"]
+        self.limit = threading.BoundedSemaphore(4)
+        super().__init__(("127.0.0.1", 0), DisplayHandler)
+
+
+class DisplayHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        if self.client_address[0] != "127.0.0.1" or not self.server.limit.acquire(False):
+            return
+        try:
+            subprocess.run(self.server.command, stdin=self.request, stdout=self.request,
+                           stderr=subprocess.DEVNULL, timeout=920)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        finally:
+            self.server.limit.release()
+
+
+def main():
+    require(sys.platform == "darwin" and sys.stdin.isatty() and sys.stdout.isatty()
+            and sys.stderr.isatty(), "请在 Mac 本机终端运行。")
+    require(len(sys.argv) == 2, "请在命令后加上学校 VPN 域名。")
+    url = portal(sys.argv[1])
+    store = Store(DEFAULT)
+    gateway = Container(store, store.config())
+    verify(store, "initial")
+    vpn_id = gateway.active()["Id"]
+    docker = ["docker", "--host", gateway.endpoint]
+    print("正在准备独立 Firefox。首次构建需要下载 Debian 软件包，请稍候。", flush=True)
+    image = build(docker)
+    with store.lock():
+        verify(store, "initial")
+        require(gateway.active()["Id"] == vpn_id and gateway.endpoint == docker[2],
+                "Gateway changed during browser build")
+        cid, owner = launch(docker, image, vpn_id, url)
+    try:
+        code = display_code(docker, cid)
+        with DisplayServer(docker, cid) as server:
+            port = server.server_address[1]
+            print("这是新的浏览器桌面。请在里面完成学校登录，切勿把验证码发给别人。")
+            # Load the sibling display helper only from this checkout.
+            sys.path.insert(0, os.fspath(ROOT / "scripts"))
+            from mac_login import reveal
+            reveal(code)
+            print("请保持此终端打开。完成登录后回到此处按回车关闭临时浏览器。", flush=True)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                subprocess.run(["/usr/bin/open", "-b", "com.apple.ScreenSharing",
+                                f"vnc://127.0.0.1:{port}"], timeout=10, check=True)
+                import select
+                if select.select([sys.stdin], [], [], 900)[0]:
+                    sys.stdin.readline()
+            finally:
+                server.shutdown()
+    finally:
+        stop_browser(docker, cid, owner)
+    verify(store, "initial")
+    print("临时浏览器已关闭，主机网络设置与基线一致。")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Refused as exc:
+        sys.exit(str(exc))
+    except (KeyboardInterrupt, OSError, KeyError, ValueError, subprocess.SubprocessError):
+        sys.exit("浏览器操作未完成，请检查终端中的提示。未请求停止 VPN。")

@@ -9,6 +9,18 @@ from campus_vpn_gateway.config import Refused, Store, require
 from campus_vpn_gateway.container import Container
 
 
+def reveal(code):
+    print("请记下下面 8 位密码，区分大小写。不要截图或发送给别人。")
+    print("按回车会隐藏密码并打开「屏幕共享」。在弹窗里输入这 8 位密码。")
+    try:
+        print("桌面密码  " + code, end="", flush=True)
+        ready, _, _ = select.select([sys.stdin], [], [], 90)
+        require(ready and sys.stdin.readline() == "\n", "按回车继续，已超时或取消。")
+    finally:
+        # Erase the code line, accounting for the terminal's echoed newline.
+        print("\r\033[2K\033[1A\r\033[2K", flush=True)
+
+
 def open_display(store):
     with store.lock():
         url = Container(store, store.config()).login()["display"]
@@ -16,15 +28,7 @@ def open_display(store):
         require(match and 1024 <= int(match[1]) <= 65535, "Unexpected display address")
         code = store.read("login.secret", 32).decode("ascii").strip()
         require(re.fullmatch(r"[a-zA-Z0-9]{8}", code), "Invalid display credential")
-        print("请记下下面 8 位密码，区分大小写。不要截图或发送给别人。")
-        print("按回车会隐藏密码并打开「屏幕共享」。在弹窗里输入这 8 位密码。")
-        try:
-            print("桌面密码  " + code, end="", flush=True)
-            ready, _, _ = select.select([sys.stdin], [], [], 90)
-            require(ready and sys.stdin.readline() == "\n", "按回车继续，已超时或取消。")
-        finally:
-            # Erase the code line, accounting for the terminal's echoed newline.
-            print("\r\033[2K\033[1A\r\033[2K", flush=True)
+        reveal(code)
         subprocess.run(["/usr/bin/open", "-b", "com.apple.ScreenSharing", url],
                        stdin=subprocess.DEVNULL, timeout=10, check=True)
 
