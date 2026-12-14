@@ -131,8 +131,9 @@ def build(docker):
         arch = subprocess.check_output([*docker, "version", "--format", "{{.Server.Arch}}"],
                                        text=True, timeout=12).strip()
         context = arm_context(docker, Path(tmp)) if arch in {"arm64", "aarch64"} else ROOT / "browser"
+        # Allow slow package downloads. Operators can interrupt with Ctrl-C.
         subprocess.run([*docker, "build", "--iidfile", str(file), str(context)],
-                       check=True, timeout=1200, stdin=subprocess.DEVNULL)
+                       check=True, stdin=subprocess.DEVNULL)
         image = file.read_text().strip()
     require(re.fullmatch("sha256:[a-f0-9]{64}", image), "Browser build failed")
     return image
