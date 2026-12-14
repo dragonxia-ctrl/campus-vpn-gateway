@@ -23,7 +23,7 @@ SSH 私钥和主机公钥检查留在本机。每次连接前都检查容器标�
 
 **[Mac 实测](docs/experiments/exp04/README.md)** · 在一台保留原 VPN 的 Apple Silicon Mac 上，隔离浏览器完成了校园统一认证。退出临时浏览器后，网关仍可通过 SSH 查询 Slurm。主机路由、DNS 和代理设置在检查时与登录前记录一致。
 
-**限制** · [Docker Desktop 的出站流量](https://docs.docker.com/desktop/features/networking/)仍可能经过宿主机 VPN。单次实测无法保证其他网络或客户端策略兼容。当前版本仅支持数字 IPv4、一个目标、TCP 22，以及 Linux TUN 路由模式。
+**限制** · [Docker Desktop 的出站流量](https://docs.docker.com/desktop/features/networking/)仍可能经过宿主机 VPN。单次实测无法保证其他网络或客户端策略兼容。当前版本支持一个数字 IPv4 目标、Linux TUN 路由、SSH 端口 22 及可选的[原生作业面板](#mac-原生作业面板)端口 443。
 
 ## 快速开始
 
@@ -129,6 +129,25 @@ cvg baseline --name before-login
 ```
 
 如先前使用了 `--tuna`，请在第二行继续加上它，以便复用同一构建缓存。登录后使用 `cvg verify --name before-login --health`。这只能验证从记录新基线起的网络状态，不能证明换节点前后没有变化。浏览器脚本不会自动创建或覆盖基线。
+
+### Mac 原生作业面板
+
+macOS 14 及以上版本可使用本机 WebKit 显示作业网页。需要 Xcode 命令行工具、位于 `~/campus-vpn-gateway` 的项目和已安装的 `.venv`。用实际保存的基线名安装。只有备用 Firefox 需要镜像选项 `--tuna`。
+
+```bash
+cd ~/campus-vpn-gateway
+.venv/bin/python -I mac/install.py --baseline before-login --tuna
+```
+
+安装程序在桌面新建「集群面板.app」，不会替换旧版。双击后打开已配置主机的 HTTPS `/jobs`。面板自身没有 15 分钟的倒计时，网站和校园 VPN 仍可能让登录过期。关闭面板后，重新打开网页可能需要再次登录。
+
+- **作业首页**返回原网址。**重新连接**重建临时会话并重新检查网络。关窗口只关闭面板。
+- **启动网关**请求启动受管容器。**aTrust 登录**打开校园客户端桌面。若学校要求统一认证，请使用下文的隔离 Firefox。在客户端确认登录后点「重新连接」。
+- **停止网关**要另行确认，会中断该网关承载的连接。面板不会自动取消集群作业。
+- 启动时如网络有变化，先核对变化与外层 VPN、Wi-Fi 是否相符。原因不明请取消。确认后可以只在本次会话使用当前网络记录，不能据此判断登录前后网络是否有变化。原基线和 CLI 校验不受影响。无法读取网络设置时拒绝连接。
+- 原生窗口只接受同一 HTTPS 主机。跨站登录或依赖其他域名的页面可用「备用网页」。证书验证失败请联系管理员。不要跳过验证。
+
+面板底部的加载耗时从网页开始导航计时，包括连接、服务端和页面资源加载，不能单独判断 VPN 延迟。本机显示省去了 VNC 画面传输。容器中的 aTrust 仍使用 Docker Desktop 在 Mac 上的出站路径。在双 VPN 环境下，独立出口需要宿主机上获准的分流配置，或另有独立网络出口的网关。面板不改路由、代理、VPN 或防火墙规则。
 
 ### 查看集群作业网页
 

@@ -1,0 +1,217 @@
+"""Private child of the macOS panel. Forward only the configured HTTPS origin."""
+import asyncio
+import base64
+import hmac
+import json
+import os
+import secrets
+import sys
+from time import monotonic
+
+from campus_vpn_gateway.cli import DEFAULT
+from campus_vpn_gateway.config import Refused, Store, require, valid_name
+from campus_vpn_gateway.container import Container
+from campus_vpn_gateway.network import observe, verify
+
+
+def check_request(raw, host, secret):
+    """No forwarding of HTTP headers, no arbitrary host, no proxy credential on the wire."""
+    if len(raw) > 8192 or not raw.endswith(b"\r\n\r\n"):
+        return 400
+    start, *headers = raw[:-4].split(b"\r\n")
+    target = f"{host}:443".encode("ascii")
+    if start not in [b"CONNECT " + target + b" HTTP/1." + v for v in (b"0", b"1")]:
+        return 403
+    credentials = []
+    for line in headers:
+        name, sep, value = line.partition(b":")
+        if not sep or not name or name != name.strip():
+            return 400
+        name, value = name.lower(), value.strip()
+        if (name in (b"transfer-encoding", b"origin")
+                or name == b"content-length" and value != b"0"):
+            return 403
+        if name == b"host" and value not in (target, host.encode("ascii")):
+            return 403
+        if name == b"proxy-authorization":
+            credentials.append(value)
+    expected = b"Basic " + base64.b64encode(("panel:" + secret).encode("ascii"))
+    if len(credentials) != 1 or not hmac.compare_digest(credentials[0], expected):
+        return 407
+    return 200
+
+
+def guarded_command(vpn):
+    # Preserve the original, full container ID for the lifetime of this panel.
+    # A Docker restart or VPN reconnect never redirects a stream to a new container.
+    cid = vpn.active()["Id"]
+    endpoint = vpn.endpoint
+    require(vpn.proxy()[5] == cid and vpn.endpoint == endpoint, "Gateway changed")
+    cfg = vpn.cfg
+    # Each new stream checks the route again in the same exec as socat. Values are
+    # validated by Config and passed as positional parameters, not interpolated shell.
+    script = ('set -eu; route=$(ip -4 route get "$1"); '
+              'case "$route" in *linkdown*) exit 1;; esac; '
+              'case " $route " in *" dev $2 "*) ;; *) exit 1;; esac; '
+              'exec socat STDIO "TCP4:$1:443,so-bindtodevice=$2,connect-timeout=10"')
+    return ["docker", "--host", endpoint, "exec", "-i", cid,
+            "sh", "-c", script, "panel", cfg.host, cfg.tunnel]
+
+
+def session_guard(store, baseline, ask):
+    """Keep the saved baseline immutable. A separate comparison lives only in RAM."""
+    try:
+        verify(store, baseline)
+    except Refused as exc:
+        prefix = "Host network changed. Check "
+        if not str(exc).startswith(prefix):
+            raise
+        changes = str(exc)[len(prefix):].split(", ")
+        require(set(changes) <= {"dns", "proxy", "inet", "inet6"}, "Invalid baseline")
+        salt = secrets.token_hex(32)
+        snapshot = observe(salt)
+        require(ask(changes), "Panel cancelled")
+
+        def compare():
+            require(observe(salt) == snapshot, "Host network changed during panel session")
+
+        compare()
+        return compare
+    return lambda: verify(store, baseline)
+
+
+def confirm(changes):
+    print(json.dumps({"changes": changes}), flush=True)
+    return sys.stdin.buffer.readline(16) == b"USE-ONCE\n"
+
+
+def prepare(store, guard, start_gateway=False):
+    with store.lock():
+        guard()
+        vpn = Container(store, store.config())
+        if start_gateway:
+            vpn.start()
+            guard()
+        cmd = guarded_command(vpn)
+        guard()
+        return vpn.cfg.host, cmd
+
+
+async def pump(reader, writer):
+    while chunk := await reader.read(65536):
+        writer.write(chunk)
+        await writer.drain()
+
+
+async def relay(reader, writer, command):
+    child = await asyncio.create_subprocess_exec(
+        *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL)
+    tasks = []
+    try:
+        writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        await writer.drain()
+        tasks = [asyncio.create_task(pump(reader, child.stdin)),
+                 asyncio.create_task(pump(child.stdout, writer))]
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        child.stdin.close()
+        try:
+            await asyncio.wait_for(child.wait(), 2)
+        except asyncio.TimeoutError:
+            if child.returncode is None:
+                child.terminate()  # Only this docker exec client, never a container.
+                await child.wait()
+
+
+class Bridge:
+    def __init__(self, host, command):
+        self.host = host
+        self.command = command
+        self.secret = secrets.token_hex(32)
+        self.clients = set()
+
+    async def handle(self, reader, writer):
+        task = asyncio.current_task()
+        if len(self.clients) >= 16 or writer.get_extra_info("peername")[0] != "127.0.0.1":
+            writer.close()
+            return
+        self.clients.add(task)
+        try:
+            raw = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
+            code = check_request(raw, self.host, self.secret)
+            if code == 200:
+                await relay(reader, writer, self.command)
+            else:
+                challenge = b'Proxy-Authenticate: Basic realm="Campus"\r\n' if code == 407 else b""
+                reason = b"Proxy Authentication Required" if code == 407 else b"Denied"
+                writer.write(b"HTTP/1.1 %d %s\r\n" % (code, reason) + challenge +
+                             b"Connection: close\r\nContent-Length: 0\r\n\r\n")
+                await writer.drain()
+        except (OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError):
+            pass
+        finally:
+            writer.close()
+            self.clients.discard(task)
+
+    async def close(self):
+        pending = list(self.clients)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
+async def run(store, baseline, start_gateway=False):
+    guard = session_guard(store, baseline, confirm)
+    start = monotonic()
+    host, cmd = prepare(store, guard, start_gateway)
+    bridge = Bridge(host, cmd)
+    loop = asyncio.get_running_loop()
+    stop = asyncio.Event()
+    loop.add_reader(sys.stdin.fileno(), stop.set)
+    try:
+        async with await asyncio.start_server(bridge.handle, "127.0.0.1", 0, limit=8192) as server:
+            port = server.sockets[0].getsockname()[1]
+            # Stdout is an anonymous pipe to the parent app, not a terminal or log.
+            print(json.dumps(dict(host=host, port=port, secret=bridge.secret,
+                                  ready_ms=round((monotonic()-start)*1000))), flush=True)
+            while not stop.is_set():
+                try:
+                    await asyncio.wait_for(stop.wait(), 30)
+                except asyncio.TimeoutError:
+                    await asyncio.to_thread(guard)
+    finally:
+        loop.remove_reader(sys.stdin.fileno())
+        await bridge.close()
+    guard()
+
+
+def main():
+    import stat
+    if (sys.platform != "darwin" or len(sys.argv) not in (2, 3) or not valid_name(sys.argv[1])
+            or sys.argv[2:] not in ([], ["--start"])
+            or not all(stat.S_ISFIFO(os.fstat(s.fileno()).st_mode) for s in (sys.stdin, sys.stdout))):
+        return 2
+    try:
+        asyncio.run(run(Store(DEFAULT), sys.argv[1], sys.argv[2:] == ["--start"]))
+        return 0
+    except Refused as exc:
+        message = str(exc)
+        if message == "Panel cancelled":
+            return 8
+        if "baseline" in message.lower() or "Host network" in message or "network settings" in message:
+            return 3
+        if "Route" in message:
+            return 4
+        if "Gateway stopped" in message:
+            return 5
+        return 6
+    except (OSError, ValueError, KeyError, TypeError, KeyboardInterrupt):
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

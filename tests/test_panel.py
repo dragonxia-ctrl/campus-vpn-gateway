@@ -1,0 +1,160 @@
+"""Fixed-origin macOS bridge, no real websites or credentials."""
+import asyncio
+import base64
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+from campus_vpn_gateway.config import Refused
+from scripts import panel_bridge as panel
+
+HOST = "192.0.2.7"
+SECRET = "testing-only"
+AUTH = b"Basic " + base64.b64encode(b"panel:testing-only")
+REQUEST = (b"CONNECT 192.0.2.7:443 HTTP/1.1\r\nHost: 192.0.2.7:443\r\n"
+           b"Proxy-Authorization: " + AUTH + b"\r\n\r\n")
+
+
+class Policy(unittest.TestCase):
+    def test_exact_authority_and_authentication(self):
+        self.assertEqual(panel.check_request(REQUEST, HOST, SECRET), 200)
+        for old, new, code in [
+            (b"CONNECT", b"GET", 403), (b":443", b":22", 403),
+            (HOST.encode(), b"example.com", 403),
+            (b"Host:", b"Origin:", 403), (b"Host:", b"Transfer-Encoding:", 403),
+            (b"Host:", b"Host: example.com\r\nHost:", 403), (AUTH, b"wrong", 407),
+            (b"Proxy-Authorization:", b"Authorization:", 407),
+            (AUTH, AUTH+b"\r\nProxy-Authorization: "+AUTH, 407),
+            (AUTH, b"x"*8192, 400),
+        ]:
+            with self.subTest(old=old):
+                self.assertEqual(panel.check_request(REQUEST.replace(old, new), HOST, SECRET), code)
+
+    def test_command_checks_interface_before_every_stream(self):
+        cid = "8"*64
+        vpn = Mock(endpoint="unix:///fixture.sock",
+                   cfg=SimpleNamespace(host=HOST, tunnel="utun7"))
+        vpn.active.return_value = {"Id": cid}
+        vpn.proxy.return_value = ["docker", "--host", vpn.endpoint, "exec", "-i", cid]
+        cmd = panel.guarded_command(vpn)
+        self.assertEqual(cmd[:6], vpn.proxy.return_value)
+        self.assertEqual(cmd[-2:], [HOST, "utun7"])
+        with tempfile.TemporaryDirectory() as d:
+            for name, body in [("ip", 'echo "$ROUTE"'), ("socat", 'echo "$2"')]:
+                path = Path(d) / name
+                path.write_text("#!/bin/sh\n" + body + "\n")
+                path.chmod(0o700)
+            for route, ok in [("dev utun7", True), ("dev utun70", False),
+                              ("dev utun7 linkdown", False), ("dev eth0", False), ("", False)]:
+                result = subprocess.run(["/bin/sh", *cmd[7:]], env={"PATH": d, "ROUTE": route},
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode == 0, ok)
+                self.assertEqual(result.stdout.strip(),
+                                 "TCP4:192.0.2.7:443,so-bindtodevice=utun7,connect-timeout=10"
+                                 if ok else "")
+        vpn.proxy.return_value[5] = "0"*64
+        self.assertRaises(Refused, panel.guarded_command, vpn)
+
+    def test_one_session_never_overwrites_a_baseline(self):
+        store = Mock()
+        problem = Refused("Host network changed. Check dns, inet")
+        with patch.object(panel, "verify", side_effect=problem), patch.object(
+                panel, "observe", side_effect=[1, 1, 1, 2]):
+            ask = Mock(return_value=True)
+            guard = panel.session_guard(store, "saved", ask)
+            ask.assert_called_once_with(["dns", "inet"])
+            guard()
+            self.assertRaises(Refused, guard)
+        store.save.assert_not_called()
+        store.create.assert_not_called()
+
+    def test_unavailable_or_unconfirmed_network_blocks_connection(self):
+        with patch.object(panel, "verify", side_effect=Refused("DNS configuration unavailable")):
+            ask = Mock()
+            self.assertRaises(Refused, panel.session_guard, Mock(), "saved", ask)
+            ask.assert_not_called()
+        with patch.object(panel, "verify", side_effect=Refused("Host network changed. Check inet")):
+            with patch.object(panel, "observe", return_value=1):
+                self.assertRaises(Refused, panel.session_guard, Mock(), "saved", lambda _: False)
+            with patch.object(panel, "observe", side_effect=[1, 2]):
+                self.assertRaises(Refused, panel.session_guard, Mock(), "saved", lambda _: True)
+
+    def test_correct_baseline_never_prompts(self):
+        with patch.object(panel, "verify") as check:
+            ask = Mock()
+            guard = panel.session_guard(Mock(), "saved", ask)
+            guard()
+            self.assertEqual(check.call_count, 2)
+            ask.assert_not_called()
+
+    def test_confirmation_messages_exclude_addresses(self):
+        with patch.object(panel.sys, "stdin") as source, patch("builtins.print") as output:
+            source.buffer.readline.return_value = b"USE-ONCE\n"
+            self.assertTrue(panel.confirm(["inet"]))
+            self.assertEqual(json.loads(output.call_args.args[0]), {"changes": ["inet"]})
+            source.buffer.readline.return_value = b"\n"
+            self.assertFalse(panel.confirm(["dns"]))
+
+
+class Streams(unittest.IsolatedAsyncioTestCase):
+    async def test_loopback_handshake_and_pipe_roundtrip(self):
+        bridge = panel.Bridge(HOST, ["/bin/cat"])
+        bridge.secret = SECRET
+        try:
+            listener = await asyncio.start_server(bridge.handle, "127.0.0.1", 0, limit=8192)
+        except PermissionError:
+            self.skipTest("Requires loopback bind permissions. Covered on CI.")
+        async with listener:
+            port = listener.sockets[0].getsockname()[1]
+            try:
+                for req, code in [(REQUEST.replace(AUTH, b"wrong"), b"407"),
+                                  (REQUEST.replace(b":443", b":22"), b"403"),
+                                  (REQUEST, b"200")]:
+                    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                    try:
+                        writer.write(req)
+                        await writer.drain()
+                        status = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
+                        self.assertEqual(status.split()[1], code)
+                        if code == b"200":
+                            writer.write(b"encrypted-payload")
+                            await writer.drain()
+                            reply = await asyncio.wait_for(reader.readexactly(17), 5)
+                            self.assertEqual(reply, b"encrypted-payload")
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
+            finally:
+                await bridge.close()
+
+    async def test_in_memory_handshake_keeps_tls_bytes(self):
+        bridge = panel.Bridge(HOST, ["never-run"])
+        bridge.secret = SECRET
+        for req, ok in [(REQUEST, True), (REQUEST.replace(AUTH, b"wrong"), False)]:
+            reader = asyncio.StreamReader()
+            reader.feed_data(req + b"test-tls")
+            reader.feed_eof()
+            writer = Mock()
+            writer.get_extra_info.return_value = ("127.0.0.1", 1)
+            writer.drain = AsyncMock()
+            with patch.object(panel, "relay", new_callable=AsyncMock) as tunnel:
+                await bridge.handle(reader, writer)
+                self.assertEqual(tunnel.await_count, int(ok))
+                if not ok:
+                    self.assertIn(b"407", writer.write.call_args.args[0])
+            self.assertEqual(await reader.read(), b"test-tls")
+            self.assertFalse(bridge.clients)
+            writer.close.assert_called_once()
+
+    async def test_subprocess_roundtrip_and_shutdown(self):
+        reader = asyncio.StreamReader()
+        writer = Mock()
+        writer.drain = AsyncMock()
+        reader.feed_data(b"opaque bytes")
+        writer.write.side_effect = lambda data: reader.feed_eof() if data == b"opaque bytes" else None
+        await asyncio.wait_for(panel.relay(reader, writer, ["/bin/cat"]), 5)
+        self.assertEqual(writer.write.call_args.args[0], b"opaque bytes")

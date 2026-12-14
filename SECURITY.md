@@ -25,6 +25,14 @@ The optional `--jobs` mode opens HTTPS on the configured cluster IP. This IP may
 - The browser's own VNC server uses a private Unix socket inside that container. The foreground helper listens on a dynamically allocated IPv4 loopback port, forwarding only to that one display through Docker. The browser display has its own random credential, a timeout, and clipboard synchronization disabled. Local users may still reach the host port. Never expose or forward it.
 - Typing `q` and pressing Enter in the terminal requests a graceful stop of the temporary browser by full ID and ownership label. The VPN gateway is left running. An unexpected terminal exit may leave the browser running until its timeout. Verify browser termination before leaving the machine. The tool never changes the host's web login port, TLS trust store or browser profiles.
 
+## Optional macOS jobs panel
+
+The desktop app uses a nonpersistent WebKit data store. It sets a per-store HTTP CONNECT proxy with failover disabled before requesting the configured HTTPS origin. The URL and TLS validation remain with WebKit. The app does not install a certificate or change the system proxy. An authenticated portal can still change jobs. This is a browser view, not a read-only API.
+
+The helper listens only on an ephemeral IPv4 loopback port while its parent keeps the pipe open. It accepts authenticated CONNECT requests for the configured IPv4 address on port 443 only. The random session credential goes through an anonymous pipe. The helper consumes the CONNECT headers locally and relays the encrypted stream through a Docker exec process. The full container ID is fixed at startup. Each stream checks the route and binds socat to the configured interface. The destination restriction is by host and port, not by HTTPS path.
+
+The panel checks the saved host network baseline at startup. When a user explicitly recognizes a change, the panel can instead compare against a fresh snapshot kept only in memory. This cannot attest to network state before that point. Baseline files and SSH checks are unchanged. The panel compares the selected snapshot again every 30 seconds. A periodic check cannot prevent changes between observations. A new connection, missing route, blocked proxy or expired login can interrupt the website. A single-origin proxy is not a general browser sandbox. Do not use the panel on an untrusted computer.
+
 ## Reporting
 
 Use GitHub private vulnerability reporting if enabled, or contact the maintainer via the public profile. Never include login credentials, internal addresses, private job logs, session screenshots or unredacted profiles in public reports.
