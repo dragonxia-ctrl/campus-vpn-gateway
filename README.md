@@ -119,6 +119,15 @@ cvg login
 
 如果 Debian 下载较慢，可以运行 `./browser.command vpn.example.edu --tuna`。这个选项仅在构建时增加[清华大学镜像站](https://mirrors.tuna.tsinghua.edu.cn/help/debian/)，同时保留 Debian 官方源和安全更新源。APT 仍会校验发行版签名和软件包哈希。镜像站能看到软件包请求，构建参数不含学校域名。不要同时运行两次构建。
 
+**如果期间主动换过网络或 VPN 节点**，先确认外网正常、容器里的 aTrust 尚未登录，且知道网络变化的原因。此时可以保留 `initial`，为登录过程单独记录一份基线。下面的第一行只执行一次。如果变化原因不明，先排查，不要新建基线。
+
+```bash
+cvg baseline --name before-login
+./browser.command vpn.example.edu --baseline before-login
+```
+
+如先前使用了 `--tuna`，请在第二行继续加上它，以便复用同一构建缓存。登录后使用 `cvg verify --name before-login --health`。这只能验证从记录新基线起的网络状态，不能证明换节点前后没有变化。浏览器脚本不会自动创建或覆盖基线。
+
 ### 6. 验证集群和外网
 
 macOS 登录后运行 `cvg verify --health`。如果路由、DNS 或代理已经变化，或者关键配置无法读取，程序会在连接 SSH 前停止。检查结束后再次对比。只有确认外网和现有应用也能继续使用，才可认为这次共存验收通过。遇到异常请先查看 `cvg status`。工具不会自动关闭任何 VPN 或回滚系统配置。

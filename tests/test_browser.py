@@ -16,9 +16,14 @@ class Browser(unittest.TestCase):
     def test_only_named_optional_mirror(self):
         parse = web_login.browser_options
         url = "https://vpn.example.org/"
-        self.assertEqual(parse(["vpn.example.org"]), (url, False))
-        self.assertEqual(parse(["vpn.example.org", "--tuna"]), (url, True))
+        self.assertEqual(parse(["vpn.example.org"]), (url, False, "initial"))
+        self.assertEqual(parse(["vpn.example.org", "--tuna"]), (url, True, "initial"))
+        self.assertEqual(parse(["vpn.example.org", "--baseline", "login-2", "--tuna"]),
+                         (url, True, "login-2"))
         for args in ([], ["--tuna"], ["vpn.example.org", "--mirror=untrusted"],
+                     ["vpn.example.org", "--baseline", "../bad"],
+                     ["vpn.example.org", "--baseline", "one", "--baseline", "two"],
+                     ["vpn.example.org", "--base", "one"],
                      ["vpn.example.org", "--tuna", "--tuna"]):
             self.assertRaises(Refused, parse, args)
 
@@ -47,6 +52,23 @@ class Browser(unittest.TestCase):
             self.assertRaises(Refused, web_login.main)
             build.assert_called_once()
             launch.assert_not_called()
+
+    def test_named_baseline_checked_again_before_launch_without_fallback(self):
+        args = ["app", "vpn.example.org", "--baseline", "before-login"]
+        for sequence in ([Refused("missing")], [None, Refused("changed")]):
+            with patch("sys.platform", "darwin"), patch("sys.argv", args), \
+                    patch("sys.stdin", io.StringIO("\n")), patch("sys.stdin.isatty", return_value=True), \
+                    patch("sys.stdout.isatty", return_value=True), patch("sys.stderr.isatty", return_value=True), \
+                    patch.object(web_login, "Store") as store, patch.object(web_login, "Container"), \
+                    patch.object(web_login, "verify", side_effect=sequence) as verify, \
+                    patch.object(web_login, "build") as build, patch.object(web_login, "launch") as launch, \
+                    patch("builtins.print"):
+                self.assertRaises(Refused, web_login.main)
+                self.assertEqual([c.args for c in verify.call_args_list],
+                                 [(store.return_value, "before-login")] * len(sequence))
+                self.assertEqual(build.call_count, len(sequence) - 1)
+                store.return_value.create.assert_not_called()
+                launch.assert_not_called()
 
     def test_resume_and_validate_cache_before_reuse(self):
         data = b"stand-in filesystem"

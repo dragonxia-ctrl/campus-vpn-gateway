@@ -1,4 +1,5 @@
 """A temporary, isolated browser sharing only the managed gateway's network namespace."""
+import argparse
 import gzip
 import hashlib
 import json
@@ -16,7 +17,7 @@ import time
 from pathlib import Path
 
 from campus_vpn_gateway.cli import DEFAULT
-from campus_vpn_gateway.config import Refused, Store, private, require
+from campus_vpn_gateway.config import Refused, Store, private, require, valid_name
 from campus_vpn_gateway.container import ID, PROXY_KEYS, Container
 from campus_vpn_gateway.network import verify
 
@@ -125,10 +126,22 @@ def arm_context(docker, tmp):
     return context
 
 
+class BrowserParser(argparse.ArgumentParser):
+    def error(self, message):
+        # A pasted login URL can contain sensitive query parameters.
+        raise Refused("用法：browser.command 学校VPN域名 [--tuna] [--baseline 名称]")
+
+
 def browser_options(args):
-    require(len(args) in (1, 2) and args[1:] in ([], ["--tuna"]),
-            "用法：browser.command 学校VPN域名 [--tuna]")
-    return portal(args[0]), len(args) == 2
+    parser = BrowserParser(prog="browser.command", allow_abbrev=False)
+    parser.add_argument("host")
+    parser.add_argument("--tuna", action="count", default=0, help="Add the TUNA Debian mirror")
+    parser.add_argument("--baseline", action="append", help="Existing macOS network baseline")
+    options = parser.parse_args(args)
+    names = options.baseline or ["initial"]
+    require(options.tuna <= 1 and len(names) == 1 and valid_name(names[0]),
+            "请使用单个有效的网络基线名称，不要重复选项。")
+    return portal(options.host), bool(options.tuna), names[0]
 
 
 def build(docker, *, tuna=False):
@@ -213,10 +226,10 @@ class DisplayHandler(socketserver.BaseRequestHandler):
 def main():
     require(sys.platform == "darwin" and sys.stdin.isatty() and sys.stdout.isatty()
             and sys.stderr.isatty(), "请在 Mac 本机终端运行。")
-    url, tuna = browser_options(sys.argv[1:])
+    url, tuna, baseline = browser_options(sys.argv[1:])
     store = Store(DEFAULT)
     gateway = Container(store, store.config())
-    verify(store, "initial")
+    verify(store, baseline)
     vpn_id = gateway.active()["Id"]
     docker = ["docker", "--host", gateway.endpoint]
     print("正在准备独立 Firefox。首次构建需要下载 Debian 软件包，请稍候。", flush=True)
@@ -224,7 +237,7 @@ def main():
     print("\aFirefox 已准备好。准备登录时按回车，届时才会生成 8 位桌面密码。", flush=True)
     require(sys.stdin.readline() == "\n", "已取消打开临时浏览器。")
     with store.lock():
-        verify(store, "initial")
+        verify(store, baseline)
         require(gateway.active()["Id"] == vpn_id and gateway.endpoint == docker[2],
                 "Gateway changed during browser build")
         cid, owner = launch(docker, image, vpn_id, url)
@@ -249,8 +262,8 @@ def main():
                 server.shutdown()
     finally:
         stop_browser(docker, cid, owner)
-    verify(store, "initial")
-    print("临时浏览器已关闭，主机网络设置与基线一致。")
+    verify(store, baseline)
+    print(f"临时浏览器已关闭，主机网络设置与基线 {baseline} 一致。")
 
 
 if __name__ == "__main__":
