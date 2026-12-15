@@ -45,6 +45,16 @@ Only the parent process can request the fixed queue query or TLS diagnostic thro
 
 With `--queue-first`, starting or reconnecting the panel requests one personal queue query without navigating to the website. The host-side bridge inherits the login session's SSH agent socket path when available. OpenSSH still uses only the configured identity, verifies the known host key and disables agent forwarding. No agent socket is mounted in Docker. The panel keeps SSH diagnostic output in process memory for error classification, returns only fixed failure codes and never automatically retries authentication.
 
+### Sleep and IPsec reconnects
+
+The optional `--outer-vpn` mode requires a primary point-to-point IPsec interface with its own IPv4 default route. It waits for three matching samples before consulting Docker. A remembered profile stores salted fingerprints scoped to the selected baseline files. Each profile binds a complete combination of physical IPv4 services, IPsec service and server, routes, DNS and proxy settings. The panel never combines approvals from different profiles. Pre-1.3 profiles cannot grant physical network trust.
+
+For each scoped Ethernet or Wi-Fi default, the helper checks the service, interface, subnet, router address and hardware address against the macOS dynamic store. Missing or inconsistent gateway evidence limits access to a manually approved session. The helper recognizes interface indices and local address routes for the verified tunnel and DHCP lease. Static addresses, other destinations, flags, gateways and DNS servers remain pinned. Router information can be spoofed or shared by multiple networks. These comparisons detect configuration changes and cannot authenticate a Wi-Fi access point or prove internet reachability.
+
+The panel listens for network changes through SystemConfiguration and requests a comparison on its private pipe. The bridge also checks the active session periodically, before each new HTTPS relay and around queue queries. A mismatched observation closes the session and starts a new stability check. Network changes can still occur between samples.
+
+Each active session pins the exact current observation. On sleep the panel closes the bridge input and discards the browser and queue view. An in-flight command may finish. A new session after wake checks the network again before restoring the start view. The helper can wait for Docker, a previous query's lock or the campus route to recover. It never repeats a gateway start, authentication or job submission. Stored profiles apply only to this panel mode. The CLI and fallback browsers still require their original checks.
+
 ## Reporting
 
 Use GitHub private vulnerability reporting if enabled, or contact the maintainer via the public profile. Never include login credentials, internal addresses, private job logs, session screenshots or unredacted profiles in public reports.

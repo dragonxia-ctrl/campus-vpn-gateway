@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import secrets
+import select
 import ssl
 import subprocess
 import sys
@@ -95,6 +96,20 @@ def confirm(changes):
     return sys.stdin.buffer.readline(16) == b"USE-ONCE\n"
 
 
+def review_vpn(changes, first, can_save):
+    print(json.dumps(dict(changes=changes, first=first, canSave=can_save)), flush=True)
+    answer = sys.stdin.buffer.readline(16)
+    if answer == b"REMEMBER\n" and can_save:
+        return "remember"
+    return "once" if answer == b"USE-ONCE\n" else "cancel"
+
+
+def pause(seconds):
+    # Before approval the only expected pipe event is the parent closing.
+    if select.select([sys.stdin], [], [], seconds)[0]:
+        raise Refused("Panel cancelled")
+
+
 def prepare(store, guard, start_gateway=False):
     with store.lock():
         guard()
@@ -138,9 +153,10 @@ async def relay(reader, writer, command):
 
 
 class Bridge:
-    def __init__(self, host, command):
+    def __init__(self, host, command, guard=None):
         self.host = host
         self.command = command
+        self.guard = guard
         self.secret = secrets.token_hex(32)
         self.clients = set()
 
@@ -154,6 +170,8 @@ class Bridge:
             raw = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
             code = check_request(raw, self.host, self.secret)
             if code == 200:
+                if self.guard:
+                    await asyncio.to_thread(self.guard)
                 await relay(reader, writer, self.command)
             else:
                 challenge = b'Proxy-Authenticate: Basic realm="Campus"\r\n' if code == 407 else b""
@@ -161,7 +179,8 @@ class Bridge:
                 writer.write(b"HTTP/1.1 %d %s\r\n" % (code, reason) + challenge +
                              b"Connection: close\r\nContent-Length: 0\r\n\r\n")
                 await writer.drain()
-        except (OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError):
+        except (Refused, OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError,
+                asyncio.TimeoutError):
             pass
         finally:
             writer.close()
@@ -344,11 +363,31 @@ async def answer(request, store, guard, host, cmd, *, closed=lambda: False):
     raise Refused("Unknown panel action")
 
 
+async def ready(store, guard, start_gateway, closed=None):
+    """Wait for the old read-only query to release its lock or a tunnel to resume."""
+    started = monotonic()
+    while True:
+        if closed and closed():
+            raise Refused("Panel cancelled")
+        try:
+            return await asyncio.to_thread(prepare, store, guard, start_gateway)
+        except Refused as exc:
+            if not closed or start_gateway:
+                raise
+            # Only read-only preparation can retry. Never repeat a start or SSH request.
+            limit = {"Another operation holds the gateway lock": 65,
+                     "Route does not use the configured VPN interface": 8,
+                     "Docker command failed. Check the local engine, image and container state": 12}
+            if monotonic() - started >= limit.get(str(exc), 0):
+                raise
+            await asyncio.sleep(2)
+
+
 @asynccontextmanager
-async def service(store, guard, start_gateway, inline):
+async def service(store, guard, start_gateway, inline, closed=None):
     start = monotonic()
     try:
-        host, cmd = await asyncio.to_thread(prepare, store, guard, start_gateway)
+        host, cmd = await ready(store, guard, start_gateway, closed)
     except Refused as exc:
         status = {"Gateway stopped": "stopped", "Gateway not created": "stopped",
                   "Route does not use the configured VPN interface": "signed-out"}.get(str(exc))
@@ -359,7 +398,7 @@ async def service(store, guard, start_gateway, inline):
         print(json.dumps({"offline": status}), flush=True)
         yield status, None
         return
-    bridge = Bridge(host, cmd)
+    bridge = Bridge(host, cmd, guard)
     try:
         async with await asyncio.start_server(bridge.handle, "127.0.0.1", 0, limit=8192) as server:
             port = server.sockets[0].getsockname()[1]
@@ -371,14 +410,23 @@ async def service(store, guard, start_gateway, inline):
         await bridge.close()
 
 
-async def run(store, baseline, start_gateway=False, inline=False, school=None, tuna=False):
-    guard = session_guard(store, baseline, confirm)
+async def run(store, baseline, start_gateway=False, inline=False, school=None, tuna=False,
+              outer=False):
+    if outer:
+        from campus_vpn_gateway.recovery import recovery_guard
+        guard = recovery_guard(store, baseline, review_vpn, pause)
+        # Confirm that this panel session is still live before checking Docker.
+        print(json.dumps({"networkReady": True}), flush=True)
+        require(sys.stdin.buffer.readline(16) == b"CHECK\n", "Panel cancelled")
+    else:
+        guard = session_guard(store, baseline, confirm)
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader(limit=64)
     transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
     try:
         while True:
-            async with service(store, guard, start_gateway, inline) as (host, cmd):
+            async with service(store, guard, start_gateway, inline,
+                               reader.at_eof if outer else None) as (host, cmd):
                 start_gateway = False
                 while True:
                     try:
@@ -388,6 +436,9 @@ async def run(store, baseline, start_gateway=False, inline=False, school=None, t
                         continue
                     if not request:
                         return
+                    if outer and request == b"recheck\n":
+                        await asyncio.to_thread(guard)
+                        continue
                     if inline and request == b"login\n":
                         break
                     require(cmd is not None, "Sign in first")
@@ -417,8 +468,11 @@ def main():
     start = args[:1] == ["--start"]
     if start:
         args = args[1:]
+    outer = args[:1] == ["--outer-vpn"]
+    if outer:
+        args = args[1:]
     inline = len(args) == 3 and args[0] == "--inline" and args[2] in ("tuna", "debian")
-    if (sys.platform != "darwin" or len(sys.argv) < 2
+    if (sys.platform != "darwin" or len(sys.argv) < 2 or (outer and not inline)
             or sys.argv[1].count(",") > 1 or not all(map(valid_name, sys.argv[1].split(",")))
             or args and (not inline or (args[1] != "-" and not re.fullmatch(
                 r"vpn\.(?:[a-zA-Z0-9][a-zA-Z0-9-]*\.)+[a-zA-Z]+", args[1])))
@@ -427,10 +481,14 @@ def main():
     try:
         school = args[1] if inline and args[1] != "-" else None
         asyncio.run(run(Store(DEFAULT), sys.argv[1], start, inline, school,
-                        inline and args[2] == "tuna"))
+                        inline and args[2] == "tuna", outer))
         return 0
     except Refused as exc:
         message = str(exc)
+        if outer:
+            from campus_vpn_gateway.recovery import NetworkChanged
+            if isinstance(exc, NetworkChanged):
+                return 9
         if message == "Panel cancelled":
             return 8
         if "baseline" in message.lower() or "Host network" in message or "network settings" in message:

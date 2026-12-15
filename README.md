@@ -120,6 +120,13 @@ cd ~/campus-vpn-gateway
 
 The installer creates **集群面板.app** on the Desktop and leaves existing copies untouched. The controls are in Chinese. With `--queue-first`, opening or reconnecting the panel runs one `squeue --me` query over SSH. Omit the flag to open the HTTPS jobs page first.
 
+**Resume after sleep.** Add `--outer-vpn` to the installer command if you use a full-tunnel macOS IPsec VPN as your primary IPv4 connection. When upgrading, run `.venv/bin/python -m pip install .` in the checkout first. Use the default mode for ordinary Wi-Fi, split tunnels or other VPN types.
+
+1. Connect the outer VPN in System Settings. Verify your Wi-Fi, VPN and internet access before clicking **记住此网络并继续** (Remember this network). Choose **仅本次使用当前网络** for one session. Cancel if you cannot explain the change.
+2. Leave the panel open. It pauses for sleep and leaves the campus gateway running. After wake, reconnect the outer VPN yourself. The panel waits for three matching observations, checks the campus tunnel and restores the start view. If campus authentication expired, click **统一认证**. The panel never switches your VPN or resubmits jobs.
+3. Approve each combination of physical network and outer VPN once. The panel can restore a known combination after switching between home Wi-Fi, a hotspot and Ethernet, renewing a DHCP address within the same subnet, or receiving a new tunnel address. A new VPN service, server, DNS, proxy or other route still requires review.
+4. Version 1.2 saved no physical gateway identifier. Confirm once more after upgrading. Unidentified gateways allow one session only. The panel does not read Wi-Fi names. A gateway fingerprint cannot establish that a network is trustworthy. The panel remembers up to eight combinations per baseline set. To revoke approvals, quit the panel and move the `panel-network-*.json` files out of `~/.config/campus-vpn-gateway/`. Original baselines and CLI checks stay unchanged.
+
 **Sign in inside the panel.** If your school uses the CAS path described below, add `--cas-host vpn.example.edu` to the installer command, replacing the example with the official VPN hostname.
 
 1. Click **统一认证** (Sign in). If the gateway is stopped, the button reads **启动并登录** (Start and sign in).
