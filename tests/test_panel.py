@@ -369,6 +369,21 @@ class Streams(unittest.IsolatedAsyncioTestCase):
             finally:
                 await bridge.close()
 
+    async def test_changed_physical_network_blocks_new_web_stream(self):
+        guard = Mock(side_effect=Refused("Network changed"))
+        bridge = panel.Bridge(HOST, ["never-run"], guard)
+        bridge.secret = SECRET
+        reader = asyncio.StreamReader()
+        reader.feed_data(REQUEST)
+        reader.feed_eof()
+        writer = Mock()
+        writer.get_extra_info.return_value = ("127.0.0.1", 1)
+        with patch.object(panel, "relay", new_callable=AsyncMock) as relay:
+            await bridge.handle(reader, writer)
+            guard.assert_called_once()
+            relay.assert_not_awaited()
+            writer.close.assert_called_once()
+
     async def test_in_memory_handshake_keeps_tls_bytes(self):
         bridge = panel.Bridge(HOST, ["never-run"])
         bridge.secret = SECRET

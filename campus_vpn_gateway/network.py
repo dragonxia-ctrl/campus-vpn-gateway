@@ -37,7 +37,8 @@ def _routes(data, ipv4):
     return json.dumps(sorted(rows))
 
 
-def observe(salt):
+def settings():
+    """One observation. Never persist or send these raw values to a UI."""
     require(sys.platform == "darwin", "Host network comparison requires macOS")
     dns = _read("/usr/sbin/scutil", "--dns")
     require("DNS configuration" in dns and re.search(r"nameserver\[\d+\]\s*:", dns),
@@ -48,8 +49,16 @@ def observe(salt):
     for family in ("inet", "inet6"):
         raw = _read("/usr/sbin/netstat", "-rn", "-f", family)
         settings[family] = _routes(raw, family == "inet")
+    return settings
+
+
+def fingerprints(salt, values):
     return {key: hashlib.sha256((salt + value).encode()).hexdigest()
-            for key, value in settings.items()}
+            for key, value in values.items()}
+
+
+def observe(salt):
+    return fingerprints(salt, settings())
 
 
 def _filename(name):
@@ -65,7 +74,7 @@ def baseline(store, name):
     return {"baseline": name, "captured": sorted(values)}
 
 
-def verify(store, name, action=None):
+def read_baseline(store, name):
     try:
         record = json.loads(store.read(_filename(name)))
     except FileNotFoundError:
@@ -74,6 +83,11 @@ def verify(store, name, action=None):
     require(re.fullmatch(r"[0-9a-f]{64}", salt), "Invalid baseline")
     expected = record["values"]
     require(isinstance(expected, dict), "Invalid baseline")
+    return salt, expected
+
+
+def verify(store, name, action=None):
+    salt, expected = read_baseline(store, name)
 
     def compare():
         current = observe(salt)

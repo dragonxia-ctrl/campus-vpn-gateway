@@ -13,6 +13,7 @@ config.json
 state.json
 api.json
 baseline-*.json
+panel-network-*.json
 request-*.json
 control.lock
 *.input

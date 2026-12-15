@@ -33,6 +33,8 @@ def main():
     parser.add_argument("--cas-host")
     parser.add_argument("--queue-first", action="store_true",
                         help="Open the read-only SSH queue before loading any website")
+    parser.add_argument("--outer-vpn", action="store_true",
+                        help="Wait for the Mac's primary IPsec VPN and review reconnect profiles")
     parser.add_argument("--tuna", action="store_true")
     parser.add_argument("--out", type=Path, default=Path.home() / "Desktop")
     args = parser.parse_args()
@@ -46,6 +48,11 @@ def main():
     if root != (Path.home() / "campus-vpn-gateway").resolve() or not (
             root / ".venv/bin/cvg").is_file():
         parser.error("Install the gateway in ~/campus-vpn-gateway/.venv first")
+    if args.outer_vpn and subprocess.run(
+            [str(root / ".venv/bin/python"), "-I", "-B", "-c",
+             "from campus_vpn_gateway.recovery import recovery_guard, uplink"],
+            stderr=subprocess.DEVNULL).returncode:
+        parser.error("Update the local gateway first with .venv/bin/python -m pip install .")
     dest = args.out / "集群面板.app"
     if not args.out.is_dir() or os.path.lexists(dest):
         parser.error("Use an existing folder without a previous copy of this app")
@@ -59,9 +66,9 @@ def main():
         info = dict(CFBundleIdentifier="io.github.dragonxia-ctrl.campus-panel",
                     CFBundleExecutable=binary.name, CFBundleName="集群面板",
                     CFBundleDisplayName="集群面板", CFBundlePackageType="APPL",
-                    CFBundleShortVersionString="1.1.0", CFBundleVersion="9",
+                    CFBundleShortVersionString="1.3.0", CFBundleVersion="11",
                     CVGSchool=args.cas_host or "-", CVGTuna=args.tuna,
-                    CVGQueueFirst=args.queue_first,
+                    CVGQueueFirst=args.queue_first, CVGOuterVPN=args.outer_vpn,
                     LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True,
                     CVGBaseline=",".join(names), NSPrincipalClass="NSApplication")
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))

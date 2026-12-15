@@ -28,6 +28,9 @@ jobs:
       - run: cvg --help
       - run: python -m unittest discover -v
       - run: python -m tests.replay --check
+      - name: Type-check the native panel on macOS
+        if: runner.os == 'macOS'
+        run: xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macos14.0" -typecheck mac/Panel.swift mac/Login.swift
       - name: Compare macOS host settings without starting Docker or SSH
         if: runner.os == 'macOS'
         run: |

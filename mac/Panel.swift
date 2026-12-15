@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Network
+import SystemConfiguration
 import WebKit
 
 struct Session: Decodable {
@@ -12,10 +13,16 @@ struct Session: Decodable {
 
 struct Review: Decodable {
     let changes: [String]
+    let first: Bool?
+    let canSave: Bool?
 }
 
 struct Offline: Decodable {
     let offline: String
+}
+
+struct NetworkReady: Decodable {
+    let networkReady: Bool
 }
 
 struct Job: Decodable {
@@ -51,6 +58,10 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var first = ""
     var changing = false
     var temporary = false
+    var resumeOnWake = false
+    var reviewAlert: NSAlert?
+    var networkStore: SCDynamicStore?
+    var networkCheck: DispatchWorkItem?
     var loginPane: LoginPane?
     var controls: [NSButton] = []
     var connectedControls: [NSButton] = []
@@ -65,6 +76,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     let root = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("campus-vpn-gateway")
     let baseline = Bundle.main.object(forInfoDictionaryKey: "CVGBaseline") as? String ?? "initial"
     let queueFirst = Bundle.main.object(forInfoDictionaryKey: "CVGQueueFirst") as? Bool ?? false
+    let outerVPN = Bundle.main.object(forInfoDictionaryKey: "CVGOuterVPN") as? Bool ?? false
 
     func button(_ label: String, _ icon: String, _ action: Selector) -> NSButton {
         let b = NSButton(title: label, target: self, action: action)
@@ -144,11 +156,66 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if outerVPN {
+            let center = NSWorkspace.shared.notificationCenter
+            center.addObserver(self, selector: #selector(willSleep(_:)),
+                               name: NSWorkspace.willSleepNotification, object: nil)
+            center.addObserver(self, selector: #selector(didWake(_:)),
+                               name: NSWorkspace.didWakeNotification, object: nil)
+            watchNetwork()
+        }
         reconnect()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    func applicationWillTerminate(_ notification: Notification) { disconnect() }
+    func applicationWillTerminate(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        if let store = networkStore { SCDynamicStoreSetDispatchQueue(store, nil) }
+        disconnect()
+    }
+
+    @objc func willSleep(_ notification: Notification) {
+        guard !changing, bridge != nil else { return }
+        resumeOnWake = true
+        disconnect()
+        explain("Mac 即将休眠，面板已暂停。唤醒后会重新检查网络。")
+    }
+
+    @objc func didWake(_ notification: Notification) {
+        guard resumeOnWake, !changing else { return }
+        reconnect()
+    }
+
+    func watchNetwork() {
+        // Notifications only request a fresh comparison. Periodic and per-action
+        // checks in the bridge still apply if a notification is missed.
+        let keys = ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6",
+                    "State:/Network/Global/DNS", "State:/Network/Global/Proxies"]
+        let patterns = ["State:/Network/Service/[^/]+/(IPv4|IPv6|DNS|VPN)",
+                        "State:/Network/Interface/en[0-9]+/Link"]
+        guard let store = SCDynamicStoreCreate(nil, "CampusPanel" as CFString, { _, _, _ in
+            DispatchQueue.main.async { (NSApp.delegate as? Panel)?.networkChanged() }
+        }, nil), SCDynamicStoreSetNotificationKeys(store, keys as CFArray, patterns as CFArray),
+            SCDynamicStoreSetDispatchQueue(store, .main) else { return }
+        networkStore = store
+    }
+
+    func networkChanged() {
+        guard let current = bridge, !changing else { return }
+        networkCheck?.cancel()
+        let task = DispatchWorkItem { [weak self] in
+            guard let self, self.bridge === current, !self.changing else { return }
+            if self.reviewAlert != nil {
+                // Never leave a stale approval sheet over a different network.
+                self.reconnect()
+            } else if self.loginPane == nil, !self.querying, self.signInButton.isEnabled {
+                // No reply on success. A mismatch closes the old bridge (exit 9).
+                try? self.input?.fileHandleForWriting.write(contentsOf: Data("recheck\n".utf8))
+            }
+        }
+        networkCheck = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(350), execute: task)
+    }
 
     func command(_ tool: String, _ args: [String]) -> Process {
         let p = Process()
@@ -172,6 +239,13 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
 
     func disconnect() {
+        networkCheck?.cancel()
+        networkCheck = nil
+        bridge = nil
+        if let alert = reviewAlert {
+            reviewAlert = nil
+            window.endSheet(alert.window, returnCode: .cancel)
+        }
         loginPane?.removeFromSuperview()
         loginPane = nil
         controls.forEach { $0.isEnabled = true }
@@ -179,7 +253,6 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         loginNotice = ""
         signInButton.isEnabled = false
         signInButton.title = school == "-" ? "校园登录" : "统一认证"
-        bridge = nil
         try? input?.fileHandleForWriting.close()
         input = nil
         responses = nil
@@ -207,11 +280,15 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
 
     func openPanel(start: Bool) {
         if changing { return }
+        resumeOnWake = false
         disconnect()
         temporary = false
-        explain("正在检查 Mac 网络基线和校园 VPN 路由…")
+        explain(outerVPN ?
+            "正在等待网络和外层 VPN 稳定…\n请连接 Wi-Fi、热点或网线，并在系统设置中连上外层 VPN。面板会自动恢复。" :
+            "正在检查 Mac 网络基线和校园 VPN 路由…")
         var args = ["-I", "-B", "scripts/panel_bridge.py", baseline]
         if start { args.append("--start") }
+        if outerVPN { args.append("--outer-vpn") }
         args += ["--inline", school, tuna ? "tuna" : "debian"]
         let p = command("python", args)
         let output = Pipe()
@@ -230,6 +307,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                 case 4, 5: self.explain("校园 VPN 尚未就绪，请点「重新连接」。")
                 case 6: self.explain("无法核对网关。请确认 Docker Desktop 已启动，稍后点「重新连接」。")
                 case 8: self.explain("已取消。登录前基线没有改动。")
+                case 9 where self.outerVPN: self.reconnect()
                 default: self.explain("连接已结束。请检查 Docker Desktop 和本机网关配置。")
                 }
             }
@@ -256,8 +334,15 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             let offline = try? JSONDecoder().decode(Offline.self, from: data)
             let review = try? JSONDecoder().decode(Review.self, from: data)
             let reply = try? JSONDecoder().decode(Result.self, from: data)
+            let ready = try? JSONDecoder().decode(NetworkReady.self, from: data)
             DispatchQueue.main.async {
                 guard let self = self, self.bridge === p else { return }
+                if ready?.networkReady == true, self.outerVPN {
+                    self.explain("当前网络和外层 VPN 已核对，正在检查 Docker 和校园 VPN…")
+                    try? self.input?.fileHandleForWriting.write(contentsOf: Data("CHECK\n".utf8))
+                    self.readBridge(p, output)
+                    return
+                }
                 if let session = session { self.show(session); return }
                 if let offline = offline {
                     let stopped = offline.offline == "stopped"
@@ -284,23 +369,47 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                     return
                 }
                 guard let review = review, !self.temporary else { return }
-                let names = ["inet": "IPv4 路由", "inet6": "IPv6 路由", "dns": "DNS", "proxy": "系统代理"]
+                let names = ["inet": "IPv4 路由", "inet6": "IPv6 路由", "dns": "DNS",
+                             "proxy": "系统代理", "vpn": "外层 VPN 服务或服务器",
+                             "uplink": "物理网络或网关"]
                 let fields = review.changes.compactMap { names[$0] }.joined(separator: "、")
                 let dialog = NSAlert()
-                dialog.messageText = "网络已变化（" + fields + "）"
-                dialog.informativeText = "仅在确认外层 VPN 或 Wi-Fi 变化符合预期、外网正常时继续。这次仅从现在开始检查网络，不覆盖原基线。原因不明请取消。"
-                dialog.addButton(withTitle: "取消")
-                dialog.addButton(withTitle: "仅本次使用当前网络")
-                let allowed = dialog.runModal() == .alertSecondButtonReturn
-                guard self.bridge === p else { return }
-                if !allowed {
-                    self.disconnect()
-                    self.explain("已取消。登录前基线没有改动。")
-                    return
+                let canSave = self.outerVPN && review.canSave == true
+                let unidentified = review.changes.contains("unidentified")
+                dialog.messageText = unidentified ? "无法确认当前网络的网关" :
+                    (review.first == true ? "记住当前网络和外层 VPN？" :
+                        (review.changes.contains("uplink") ? "检测到新的物理网络" : "网络已变化"))
+                let reference = review.first == true ? "登录前基线" : "已记住的网络"
+                var difference = unidentified ? "网关标识缺失或不一致，无法长期记住此网络。" : ""
+                if !fields.isEmpty {
+                    difference += "与" + (self.outerVPN ? reference : "登录前基线") +
+                        "相比，变化涉及" + fields + "。"
+                } else if !unidentified {
+                    difference = "当前路由、DNS 和代理与登录前基线一致。"
                 }
-                self.temporary = true
-                try? self.input?.fileHandleForWriting.write(contentsOf: Data("USE-ONCE\n".utf8))
-                self.readBridge(p, output)
+                dialog.informativeText = difference + "\n请核对当前网络和外层 VPN，确认外网正常。原因不明请取消。\n" +
+                    (canSave ? "记住后，回到此网络或重新分配局域网地址时可自动恢复。仅在本机保存摘要。" :
+                     "仅本次使用，不改原基线。")
+                dialog.addButton(withTitle: "取消")
+                if canSave { dialog.addButton(withTitle: "记住此网络并继续") }
+                dialog.addButton(withTitle: "仅本次使用当前网络")
+                self.reviewAlert = dialog
+                dialog.beginSheetModal(for: self.window) { [weak self] answer in
+                    guard let self = self, self.bridge === p else { return }
+                    self.reviewAlert = nil
+                    let remember = canSave && answer == .alertSecondButtonReturn
+                    let once = answer == (canSave ? .alertThirdButtonReturn : .alertSecondButtonReturn)
+                    guard remember || once else {
+                        self.disconnect()
+                        self.explain("已取消。登录前基线没有改动。")
+                        return
+                    }
+                    self.temporary = once
+                    self.explain("正在核对校园网关和 VPN 路由…")
+                    let command = remember ? "REMEMBER\n" : "USE-ONCE\n"
+                    try? self.input?.fileHandleForWriting.write(contentsOf: Data(command.utf8))
+                    self.readBridge(p, output)
+                }
             }
         }
     }
@@ -567,7 +676,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === page, !webView.isHidden else { return }
         info.stringValue = first + "页面加载 \(Int(-opening.timeIntervalSinceNow * 1000)) ms    ·    " +
-            (temporary ? "本次网络记录" : "登录前基线")
+            (temporary ? "本次网络记录" : (outerVPN ? "已记住的网络" : "登录前基线"))
     }
 
     func failed(_ webView: WKWebView, _ navigation: WKNavigation?, _ error: Error) {
@@ -710,6 +819,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
 
     func stopConfirmed() {
         if changing { return }
+        resumeOnWake = false
         changing = true
         disconnect()
         explain("正在请求网关正常停止…")
