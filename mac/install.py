@@ -11,22 +11,19 @@ from pathlib import Path
 
 
 def shortcut(names, tuna, cas_host=None):
-    if not names or not all(re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", n) for n in names):
+    if not 1 <= len(names) <= 2 or not all(
+            re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", n) for n in names):
         raise ValueError("Invalid baseline")
     target = ["--jobs"]
     if cas_host is not None:
         if not re.fullmatch(r"vpn\.(?:[a-zA-Z0-9][a-zA-Z0-9-]*\.)+[a-zA-Z]+", cas_host):
             raise ValueError("Expected a VPN host, not a login URL")
         target = [cas_host, "--cas"]
-    flags = shlex.join(target + (["--tuna"] if tuna else []))
+    flags = shlex.join(target + (["--tuna"] if tuna else []) + ["--review-baselines", ",".join(names)])
     return ('#!/bin/zsh -f\nset -eu\numask 077\ncd "$HOME/campus-vpn-gateway"\n'
             'export PATH="/Applications/Docker.app/Contents/Resources/bin:/usr/local/bin:'
             '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"\n'
-            f'for profile in {shlex.join(names)}; do\n'
-            '  if .venv/bin/cvg verify --name "$profile" >/dev/null 2>&1; then\n'
-            f'    exec ./browser.command {flags} --baseline "$profile"\n'
-            '  fi\ndone\n'
-            "print '没有匹配的网络记录。请先核对 Mac 网络与 VPN 状态。'\nexit 1\n")
+            f'exec ./browser.command {flags}\n')
 
 
 def main():
@@ -62,7 +59,8 @@ def main():
         info = dict(CFBundleIdentifier="io.github.dragonxia-ctrl.campus-panel",
                     CFBundleExecutable=binary.name, CFBundleName="集群面板",
                     CFBundleDisplayName="集群面板", CFBundlePackageType="APPL",
-                    CFBundleShortVersionString="1.0.4", CFBundleVersion="6",
+                    CFBundleShortVersionString="1.1.0", CFBundleVersion="9",
+                    CVGSchool=args.cas_host or "-", CVGTuna=args.tuna,
                     CVGQueueFirst=args.queue_first,
                     LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True,
                     CVGBaseline=",".join(names), NSPrincipalClass="NSApplication")
@@ -79,6 +77,7 @@ def main():
             parser.error("Unsupported Mac architecture")
         subprocess.run(["/usr/bin/xcrun", "swiftc", "-parse-as-library", "-swift-version", "5",
                         "-target", arch + "-apple-macos14.0", str(root / "mac/Panel.swift"),
+                        str(root / "mac/Login.swift"),
                         "-o", str(binary)], check=True)
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none",
                         str(bundle)], check=True)

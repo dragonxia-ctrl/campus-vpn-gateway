@@ -16,6 +16,8 @@ This tool is for authorized access to a single campus login node. It does not re
 
 ## Optional browser for web authentication
 
+The fallback browser shortcuts use `--review-baselines` to check the saved network profiles in the browser helper. Each launch requires its own review if no profile matches. An in-memory comparison covers only this session and cannot establish what changed earlier. Missing or unreadable settings stop the check. The helper rechecks the selected network before opening the desktop, every 30 seconds while waiting for it to close, and after cleanup. A failed check during the session triggers cleanup of the temporary browser only.
+
 Only use `browser.command` if your institution permits this login method. Enter the official VPN hostname, keep certificate checks enabled and stop on unfamiliar redirects or installation prompts. Never paste a sign-in URL with a token into a command. The helper has no facility to enter passwords or approve MFA. Do not use the temporary browser for general browsing.
 
 The optional `--jobs` mode opens HTTPS on the configured cluster IP. This IP may remain in Docker metadata. It checks the tunnel route at launch. The browser is not bound to a specific interface and a later route change could redirect traffic. Close the browser before disconnecting aTrust. The page can have controls to modify jobs. Viewing it does not make those controls read-only.
@@ -28,6 +30,10 @@ With `--cas`, the operator first requests a fresh login from aTrust. The upstrea
 - Typing `q` and pressing Enter in the terminal requests a graceful stop of the temporary browser by full ID and ownership label. The VPN gateway is left running. An unexpected terminal exit may leave the browser running until its timeout. Verify browser termination before leaving the machine. The tool never changes the host's web login port, TLS trust store or browser profiles.
 
 ## Optional macOS jobs panel
+
+The native sign-in view reuses the panel's network check. It closes the WebKit relay and uses Docker exec with the verified container IDs to display aTrust and the temporary browser in turn. The helper authenticates to the existing displays with [VNC Authentication](https://www.rfc-editor.org/rfc/rfc6143.html#section-7.2.2). This legacy protocol is weak. Keep it local. The embedded viewer opens no new listening port and does not use a clipboard. Display pixels and keyboard and mouse events pass over local pipes. Protect your desktop and Docker account as you would a logged-in browser.
+
+The viewer checks for a recent change to the client's login file, validates the latest request against the configured school and CAS path, and forwards it to Firefox via stdin. A recent file timestamp cannot establish session validity. It fills an empty language field with `zh-CN` only for the exact two-field format with a matching school domain. Other queries pass through unchanged. The user completes school authentication. A newly available tunnel route triggers a reconnect with the original SSH and TLS checks. The route alone cannot authenticate a server.
 
 The desktop app uses a nonpersistent WebKit data store. It sets a per-store HTTP CONNECT proxy with failover disabled before requesting the configured HTTPS origin. The URL and TLS validation remain with WebKit. The app does not install a certificate or change the system proxy. An authenticated portal can still change jobs. This is a browser view, not a read-only API.
 

@@ -105,14 +105,14 @@ class Policy(unittest.TestCase):
 
     def test_mac_shortcut_only_accepts_domains_and_named_profiles(self):
         script = shortcut(["first", "second"], True, "vpn.example.edu")
-        self.assertIn("for profile in first second", script)
-        self.assertIn("vpn.example.edu --cas --tuna", script)
-        self.assertIn("verify --name", script)
+        self.assertIn("vpn.example.edu --cas --tuna --review-baselines first,second", script)
+        self.assertNotIn(">/dev/null", script)
         self.assertNotIn("cvg baseline", script)
-        self.assertIn("--jobs", shortcut(["one"], False))
+        self.assertIn("--jobs --review-baselines one", shortcut(["one"], False))
         for host in ("vpn.example.edu/?secret", "vpn.example.edu;echo", "vpn.example.edu\n"):
             self.assertRaises(ValueError, shortcut, ["one"], False, host)
         self.assertRaises(ValueError, shortcut, ["one", "--name"], True)
+        self.assertRaises(ValueError, shortcut, ["one", "two", "three"], False)
 
     def test_second_saved_profile_only_accepted_at_startup(self):
         changed = Refused("Host network changed. Check inet")

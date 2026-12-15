@@ -120,29 +120,40 @@ cd ~/campus-vpn-gateway
 
 The installer creates **集群面板.app** on the Desktop and leaves existing copies untouched. The controls are in Chinese. With `--queue-first`, opening or reconnecting the panel runs one `squeue --me` query over SSH. Omit the flag to open the HTTPS jobs page first.
 
+**Sign in inside the panel.** If your school uses the CAS path described below, add `--cas-host vpn.example.edu` to the installer command, replacing the example with the official VPN hostname.
+
+1. Click **统一认证** (Sign in). If the gateway is stopped, the button reads **启动并登录** (Start and sign in).
+2. Select the school login method in aTrust. Review the terms and click **Log In**. The school sign-in page opens in the same window.
+3. Verify the domain and complete the school's authentication. When the campus route appears, the panel closes the temporary browser and reconnects. If the route already existed, click **返回队列** to return manually.
+
+The login view needs no Terminal window or display password. It lasts up to 15 minutes. Use **返回 aTrust** to request a new link if the previous one expires.
+
 | Control | Action |
 | --- | --- |
 | 我的队列 | Refresh up to 100 jobs with ID, state and elapsed time. ⌘R refreshes the selected start view. |
 | 作业网页 | Open `/jobs` on the same host over HTTPS on port 443. |
 | 重新连接 | Check the network and reconnect after signing in. |
-| 启动网关 · aTrust 登录 | Start the container, then open the aTrust desktop. |
-| 停止网关 | Confirm before disconnecting the gateway. Closing the window leaves the VPN running. |
+| 统一认证 · 校园登录 | Open aTrust inside the panel and hand off to the browser if the school hostname is configured. |
+| 更多 | Access fallback viewers and gateway controls. Stopping requires confirmation. Closing the window leaves the VPN running. |
 
 <details>
 <summary>Panel options, SSH errors and HTTPS certificates</summary>
 
 - `--alternate-baseline before-login` allows a second saved network at startup. The panel keeps the matching baseline throughout the session. Only accept a one-time network change if you recognize it. This in-memory comparison cannot verify earlier changes.
 - `--cas-host vpn.example.edu` adds the **统一认证** button for compatible schools. Keep this personal build private. `--tuna` affects only the Firefox build.
+- The embedded login uses the panel's current network check. Only the fallback browser shortcuts in **更多** check the network separately. If Terminal lists network changes, type `1` and press Return only if you recognize the changes and your usual apps still work. Return alone cancels.
 - If the relay times out connecting to port 22 before SSH starts, the panel rechecks the gateway and VPN route and retries once. `tcp-timeout` means both attempts timed out (10 s, then 25 s). Check whether the login node accepts SSH over the campus VPN. An HTTPS response on port 443 alone cannot confirm this.
 - `ssh-timeout` means the panel timed out waiting for the first SSH response. `slurm-timeout` means SSH sent the queue command but the result took too long. The panel never retries authentication or a command it has sent.
 - For `auth` or `agent`, check the account and locally unlocked key. The SSH agent is never forwarded. For `host-key`, verify the server with your administrator before retrying.
 - The native panel has no 15-minute timer. VPN and site sessions can still expire. Page timing includes the server and page resources. It cannot isolate VPN latency.
 - WebKit accepts one HTTPS origin. After a queue `tcp-timeout`, clicking **作业网页** first checks port 443 and the TLS certificate. The panel also runs this check on a TLS error or if the page hasn't started loading after 15 seconds. The check verifies the IP against the host CA bundle and sends no HTTP request. If certificate validation fails, ask the administrator for the supported hostname and certificate. Never bypass warnings. **我的队列** uses SSH independently.
-- For cross-site sign-in, **备用网页** opens the temporary Firefox browser. You can also run `./browser.command --jobs` after VPN login. This checks the route at launch and sets the initial page only. The browser can reach other sites and the portal may offer actions that modify jobs.
+- For cross-site sign-in on the jobs portal, **更多 → 备用作业网页** opens the temporary Firefox browser. You can also run `./browser.command --jobs` after VPN login. This checks the route at launch and sets the initial page only. The browser can reach other sites and the portal may offer actions that modify jobs.
 
 </details>
 
 ## Browser sign-in
+
+These steps apply to the command line and fallback browser. Skip this section if you signed in inside the panel.
 
 When aTrust requires web authentication on macOS, leave the gateway running. Use only the verified VPN hostname in place of `vpn.example.edu`. The helper checks the `initial` baseline and builds Firefox ESR with Docker BuildKit on first use.
 
@@ -163,7 +174,7 @@ For an empty `lang` and matching `sfDomain` with no other parameters, a local pa
 
 **Downloads are slow.** Add `--tuna` to use the [Tsinghua mirror](https://mirrors.tuna.tsinghua.edu.cn/help/debian/) alongside the Debian and security repositories. APT still verifies signatures and hashes. The mirror sees package requests. The build receives no school domain. Run one build at a time.
 
-**You intentionally switched networks or VPN nodes.** Check your usual apps with the container client still signed out. If you understand the change, keep `initial` and capture a separate baseline once. Investigate unexplained changes before proceeding.
+**You intentionally switched networks or VPN nodes.** For a one-time review, use the panel buttons or run the browser helper with `--review-baselines initial` or `--review-baselines before-login,initial`. The default mode and `--baseline` still require an exact match. To save a new profile, check your usual apps with the container client still signed out. If you understand the change, keep `initial` and capture a separate baseline once. Investigate unexplained changes before proceeding.
 
 ```bash
 cvg baseline --name before-login

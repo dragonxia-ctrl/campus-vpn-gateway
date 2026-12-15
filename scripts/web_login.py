@@ -69,7 +69,7 @@ def from_official_archive(target):
                 cache.create(part.name, b"")
             private(part)
             if part.stat().st_size < LAYER_BYTES:
-                print("正在获取基础文件，支持断点续传…", flush=True)
+                print("正在获取基础文件，支持断点续传…", file=sys.stderr, flush=True)
                 subprocess.run(["/usr/bin/curl", "-q", "--proto", "=https", "--fail",
                                 "--show-error", "--progress-bar", "--connect-timeout", "25",
                                 "--max-time", "1500", "--continue-at", "-", "--max-filesize",
@@ -97,12 +97,12 @@ def arm_context(docker, tmp):
         from_official_archive(target)
     elif subprocess.run([*docker, "image", "inspect", DEBIAN_ARM], stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL, timeout=20).returncode:
-        print("正在按固定摘要准备 Debian ARM64 基础镜像…", flush=True)
+        print("正在按固定摘要准备 Debian ARM64 基础镜像…", file=sys.stderr, flush=True)
         try:
             subprocess.run([*docker, "image", "pull", "--platform=linux/arm64", DEBIAN_ARM],
-                           check=True, timeout=180)
+                           check=True, stdout=sys.stderr, timeout=180)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            print("仓库下载失败，正在从 Debian 官方镜像构建仓库核对同一文件…", flush=True)
+            print("仓库下载失败，正在从 Debian 官方镜像构建仓库核对同一文件…", file=sys.stderr, flush=True)
             from_official_archive(target)
     if not target.exists():
         subprocess.run([*docker, "image", "save", "--output", str(bundle), DEBIAN_ARM],
@@ -124,7 +124,7 @@ def arm_context(docker, tmp):
     shutil.copyfile(ROOT / "browser/desktop.sh", context / "desktop.sh")
     _, rest = (ROOT / "browser/Dockerfile").read_text().split("\n", 1)
     (context / "Dockerfile").write_text("FROM scratch\nADD rootfs.tar /\n" + rest)
-    print("Debian ARM64 文件校验通过。", flush=True)
+    print("Debian ARM64 文件校验通过。", file=sys.stderr, flush=True)
     return context
 
 
@@ -141,18 +141,70 @@ def browser_options(args):
     target.add_argument("--jobs", action="store_true", help="Open the configured cluster's HTTPS /jobs page")
     parser.add_argument("--cas", action="count", default=0, help="Open the client-provided CAS login form")
     parser.add_argument("--tuna", action="count", default=0, help="Add the TUNA Debian mirror")
-    parser.add_argument("--baseline", action="append", help="Existing macOS network baseline")
+    network = parser.add_mutually_exclusive_group()
+    network.add_argument("--baseline", action="append", help="Existing macOS network baseline")
+    network.add_argument("--review-baselines", action="append",
+                         help="Check one or two saved profiles and ask about network changes")
     options = parser.parse_args(args)
-    names = options.baseline or ["initial"]
-    require(options.tuna <= 1 and len(names) == 1 and valid_name(names[0]),
-            "请使用单个有效的网络基线名称，不要重复选项。")
+    names = options.review_baselines or options.baseline or ["initial"]
+    require(options.tuna <= 1 and len(names) == 1, "请勿重复选项。")
+    baseline = names[0]
+    if options.review_baselines:
+        baseline = tuple(baseline.split(","))
+        require(1 <= len(baseline) <= 2 and all(map(valid_name, baseline)),
+                "请指定一个或两个有效的网络记录名称。")
+    else:
+        require(valid_name(baseline), "请使用单个有效的网络基线名称。")
     url = None if options.jobs else portal(options.host)
     if options.cas:
         require(options.cas == 1 and not options.jobs and options.host.lower().startswith("vpn."),
                 "统一认证只支持形如 vpn.example.edu 的学校域名。")
         portal(options.host.lower()[4:])
         url += "passport/v1/public/casLogin?"
-    return url, bool(options.tuna), names[0]
+    return url, bool(options.tuna), baseline
+
+
+def confirm_network(changes):
+    labels = {"inet": "IPv4 路由", "inet6": "IPv6 路由", "dns": "DNS", "proxy": "系统代理"}
+    print("网络变化涉及" + "、".join(labels[key] for key in changes) + "。")
+    print("仅当你确认切换过 Wi-Fi 或外层 VPN、外网正常且变化符合预期时，才继续。")
+    print("仅本次使用当前网络，原记录保持不变。无法核对本次确认之前的变化。")
+    print("输入 1 并按回车继续，直接按回车取消。", flush=True)
+    require(sys.stdin.readline() == "1\n", "已取消，未启动浏览器，未改动网络记录。")
+    return True
+
+
+def browser_guard(store, baseline):
+    if isinstance(baseline, str):
+        # Plain --baseline stays strict. Only the interactive review mode may ask.
+        verify(store, baseline)
+        return lambda: verify(store, baseline)
+    if __package__:
+        from .panel_bridge import session_guard
+    else:
+        # python -I excludes the checkout. Import only from this script's directory.
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from panel_bridge import session_guard
+    try:
+        guard = session_guard(store, ",".join(baseline), confirm_network)
+    except Refused as exc:
+        if str(exc).startswith("已取消"):
+            raise
+        if str(exc).startswith("Host network changed"):
+            raise Refused("确认期间 Mac 网络再次变化。请等网络稳定后重新打开。") from None
+        if str(exc).startswith("Host baseline missing"):
+            raise Refused("找不到已保存的网络记录，请检查面板安装时选择的记录名称。") from None
+        raise Refused("无法读取或核对 Mac 网络设置与已有记录。已停止，未改动网络记录。") from None
+
+    def recheck():
+        try:
+            guard()
+        except Refused as exc:
+            if str(exc).startswith("Host network changed"):
+                raise Refused("本次会话中 Mac 网络发生变化，请核对网络后重新打开。") from None
+            raise Refused("无法继续核对 Mac 网络，已停止本次浏览器会话。") from None
+
+    return recheck
 
 
 def client_login(gateway, vpn_id, prefix):
@@ -236,7 +288,7 @@ def build(docker, *, tuna=False):
         # Allow slow package downloads. Operators can interrupt with Ctrl-C.
         options = ["--build-arg", "CVG_APT_SOURCE=tuna"] if tuna else []
         subprocess.run([*docker, "build", *options, "--iidfile", str(file), str(context)],
-                       check=True, stdin=subprocess.DEVNULL)
+                       check=True, stdin=subprocess.DEVNULL, stdout=sys.stderr)
         image = file.read_text().strip()
     require(re.fullmatch("sha256:[a-f0-9]{64}", image), "Browser build failed")
     return image
@@ -306,12 +358,18 @@ class DisplayHandler(socketserver.BaseRequestHandler):
             self.server.limit.release()
 
 
-def wait_for_close(deadline):
+def wait_for_close(deadline, guard=None):
     print("请保持终端打开。使用完毕后，在这里输入 q 并按回车关闭临时浏览器。",
           flush=True)
     while (remaining := deadline - time.monotonic()) > 0:
-        if not select.select([sys.stdin], [], [], remaining)[0]:
-            break
+        interval = min(remaining, 30) if guard else remaining
+        if not select.select([sys.stdin], [], [], interval)[0]:
+            if interval == remaining:
+                break
+            guard()
+            continue
+        if guard:
+            guard()
         line = sys.stdin.readline()
         if not line or line.strip().lower() == "q":
             return
@@ -325,7 +383,7 @@ def main():
     url, tuna, baseline = browser_options(sys.argv[1:])
     store = Store(DEFAULT)
     gateway = Container(store, store.config())
-    verify(store, baseline)
+    guard = browser_guard(store, baseline)
     vpn_id = gateway.active()["Id"]
     docker = ["docker", "--host", gateway.endpoint]
     print("正在准备独立 Firefox。首次构建需要下载 Debian 软件包，请稍候。", flush=True)
@@ -333,7 +391,7 @@ def main():
     print("\aFirefox 已准备好。按回车启动并生成 8 位桌面密码。", flush=True)
     require(sys.stdin.readline() == "\n", "已取消打开临时浏览器。")
     with store.lock():
-        verify(store, baseline)
+        guard()
         require(gateway.active()["Id"] == vpn_id and gateway.endpoint == docker[2],
                 "Gateway changed during browser build")
         jobs = url is None
@@ -345,6 +403,7 @@ def main():
             url = "client-login"
         cid, owner = launch(docker, image, vpn_id, url)
     try:
+        guard()
         if link:
             deliver_login(docker, cid, link)
             link = None
@@ -360,18 +419,19 @@ def main():
             sys.path.insert(0, os.fspath(ROOT / "scripts"))
             from mac_login import reveal
             reveal(code)
+            guard()
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
                 subprocess.run(["/usr/bin/open", "-b", "com.apple.ScreenSharing",
                                 f"vnc://127.0.0.1:{port}"], timeout=10, check=True,
                                stdin=subprocess.DEVNULL)
-                wait_for_close(deadline)
+                wait_for_close(deadline, guard)
             finally:
                 server.shutdown()
     finally:
         stop_browser(docker, cid, owner)
-    verify(store, baseline)
-    print(f"临时浏览器已关闭，主机网络设置与基线 {baseline} 一致。")
+    guard()
+    print("临时浏览器已关闭，Mac 网络设置与本次会话开始时一致。")
 
 
 if __name__ == "__main__":

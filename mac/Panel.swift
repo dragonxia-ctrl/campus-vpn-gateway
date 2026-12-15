@@ -14,6 +14,10 @@ struct Review: Decodable {
     let changes: [String]
 }
 
+struct Offline: Decodable {
+    let offline: String
+}
+
 struct Job: Decodable {
     let id: String
     let state: String
@@ -47,6 +51,14 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var first = ""
     var changing = false
     var temporary = false
+    var loginPane: LoginPane?
+    var controls: [NSButton] = []
+    var connectedControls: [NSButton] = []
+    var signInButton: NSButton!
+    var loginNotice = ""
+    let userEvents = DispatchQueue(label: "campus.display.input")
+    let school = Bundle.main.object(forInfoDictionaryKey: "CVGSchool") as? String ?? "-"
+    let tuna = Bundle.main.object(forInfoDictionaryKey: "CVGTuna") as? Bool ?? false
     let info = NSTextField(labelWithString: "正在检查网关…")
     let content = NSView()
     let note = NSTextField(wrappingLabelWithString: "")
@@ -89,17 +101,15 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         (queueFirst ? jobs : refresh).keyEquivalent = "r"
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let header = NSStackView(views: [
-            refresh, button("重新连接", "arrow.clockwise", #selector(reconnect)),
-            button("备用网页", "macwindow", #selector(fallback)), spacer,
-            button("启动网关", "play.fill", #selector(startGateway)),
-            button("aTrust 登录", "lock.shield", #selector(login)),
-            button("停止网关", "power", #selector(stopGateway))])
-        if Bundle.main.url(forResource: "CampusLogin", withExtension: "command") != nil {
-            header.insertArrangedSubview(button("统一认证", "qrcode", #selector(campusLogin)), at: 6)
-        }
-        header.insertArrangedSubview(jobs, at: 0)
-        header.spacing = 7
+        let retry = button("重新连接", "arrow.clockwise", #selector(reconnect))
+        let more = button("更多", "ellipsis.circle", #selector(moreOptions(_:)))
+        signInButton = button("统一认证", "lock.shield.fill", #selector(campusLogin))
+        signInButton.bezelColor = .controlAccentColor
+        signInButton.isEnabled = false
+        controls = [jobs, refresh, retry, signInButton, more]
+        connectedControls = [jobs, refresh]
+        let header = NSStackView(views: [jobs, refresh, retry, spacer, signInButton, more])
+        header.spacing = 10
         let footer = NSTextField(labelWithString: "关闭窗口只退出面板，保留 VPN")
         footer.textColor = .secondaryLabelColor
         info.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
@@ -162,6 +172,13 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
 
     func disconnect() {
+        loginPane?.removeFromSuperview()
+        loginPane = nil
+        controls.forEach { $0.isEnabled = true }
+        connectedControls.forEach { $0.isEnabled = false }
+        loginNotice = ""
+        signInButton.isEnabled = false
+        signInButton.title = school == "-" ? "校园登录" : "统一认证"
         bridge = nil
         try? input?.fileHandleForWriting.close()
         input = nil
@@ -193,7 +210,10 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         disconnect()
         temporary = false
         explain("正在检查 Mac 网络基线和校园 VPN 路由…")
-        let p = command("python", ["-I", "-B", "scripts/panel_bridge.py", baseline] + (start ? ["--start"] : []))
+        var args = ["-I", "-B", "scripts/panel_bridge.py", baseline]
+        if start { args.append("--start") }
+        args += ["--inline", school, tuna ? "tuna" : "debian"]
+        let p = command("python", args)
         let output = Pipe()
         responses = output
         let pipe = Pipe()
@@ -207,8 +227,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                 self.disconnect()
                 switch child.terminationStatus {
                 case 3: self.explain("Mac 网络和登录前基线不一致或无法读取。\n请检查外层 VPN 节点、Wi-Fi 和原基线。面板已停止连接。")
-                case 4: self.explain("没有找到校园 VPN 路由。\n请点「aTrust 登录」，登录后点「重新连接」。")
-                case 5: self.explain("网关已停止。请点「启动网关」，然后点「aTrust 登录」。")
+                case 4, 5: self.explain("校园 VPN 尚未就绪，请点「重新连接」。")
                 case 6: self.explain("无法核对网关。请确认 Docker Desktop 已启动，稍后点「重新连接」。")
                 case 8: self.explain("已取消。登录前基线没有改动。")
                 default: self.explain("连接已结束。请检查 Docker Desktop 和本机网关配置。")
@@ -234,13 +253,26 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                 if data.contains(10) { break }
             }
             let session = try? JSONDecoder().decode(Session.self, from: data)
+            let offline = try? JSONDecoder().decode(Offline.self, from: data)
             let review = try? JSONDecoder().decode(Review.self, from: data)
             let reply = try? JSONDecoder().decode(Result.self, from: data)
             DispatchQueue.main.async {
                 guard let self = self, self.bridge === p else { return }
                 if let session = session { self.show(session); return }
+                if let offline = offline {
+                    let stopped = offline.offline == "stopped"
+                    let label = stopped ? "启动并登录" : (self.school == "-" ? "校园登录" : "统一认证")
+                    self.signInButton.title = label
+                    self.signInButton.isEnabled = true
+                    self.explain(self.loginNotice.isEmpty ?
+                        (stopped ? "校园网关已停止" : "请先登录校园 VPN") + "\n点右上角「" + label + "」，在本窗口完成登录。" :
+                        self.loginNotice)
+                    self.loginNotice = ""
+                    return
+                }
                 if self.querying {
                     self.querying = false
+                    self.signInButton.isEnabled = true
                     self.stopProgress()
                     if let tls = reply?.tls {
                         self.showTLS(tls)
@@ -281,6 +313,9 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             return
         }
         host = session.host
+        connectedControls.forEach { $0.isEnabled = true }
+        signInButton.isEnabled = true
+        signInButton.title = school == "-" ? "校园登录" : "统一认证"
         let config = WKWebViewConfiguration()
         let data = WKWebsiteDataStore.nonPersistent()
         var proxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: port))
@@ -294,6 +329,12 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         v.navigationDelegate = self
         content.addSubview(v)
         page = v
+        if !loginNotice.isEmpty {
+            v.isHidden = true
+            explain(loginNotice)
+            loginNotice = ""
+            return
+        }
         if queueFirst {
             myQueue()
             return
@@ -305,18 +346,20 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     func request(_ action: String) {
         guard !querying, let p = bridge, let output = responses, let channel = input else { return }
         querying = true
+        signInButton.isEnabled = false
         do {
             try channel.fileHandleForWriting.write(contentsOf: Data((action + "\n").utf8))
             readBridge(p, output)
         } catch {
             querying = false
+            signInButton.isEnabled = true
             stopProgress()
             explain("连接已关闭。请点「重新连接」。")
         }
     }
 
     @objc func myQueue() {
-        guard !querying, let page = page else { return }
+        guard !querying, loginPane == nil, let page = page else { return }
         stopProgress()
         pendingPage = nil
         queuePortTimeout = false
@@ -411,7 +454,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
 
     @objc func reloadPage() {
-        if querying { return }
+        if querying || loginPane != nil { return }
         table?.removeFromSuperview()
         table = nil
         diagnostic = ""
@@ -496,7 +539,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         guard webView === page, let url = navigationAction.request.url,
               url.scheme == "https", url.host == host, (url.port ?? 443) == 443,
               url.user == nil, url.password == nil, navigationAction.targetFrame != nil else {
-            info.stringValue = "已阻止站外跳转或新窗口。学校统一登录可用「备用网页」。"
+            info.stringValue = "已阻止站外跳转或新窗口。可在「更多」中打开「备用作业网页」。"
             decisionHandler(.cancel)
             return
         }
@@ -545,7 +588,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         } else if [NSURLErrorTimedOut, NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost].contains(code) {
             checkWeb("网页连接失败 \(code)")
         } else {
-            explain("页面没有加载完成（\(code)）。\n请检查 aTrust 登录状态，或点「备用网页」打开隔离 Firefox。")
+            explain("页面没有加载完成（\(code)）。\n请检查校园 VPN 登录状态，或点「更多 → 备用作业网页」。")
         }
     }
 
@@ -561,10 +604,98 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         }
     }
     @objc func login() { NSWorkspace.shared.open(root.appendingPathComponent("login.command")) }
-    @objc func campusLogin() {
+    @objc func legacyLogin() {
         if let file = Bundle.main.url(forResource: "CampusLogin", withExtension: "command") {
             NSWorkspace.shared.open(file)
         }
+    }
+    @objc func moreOptions(_ sender: NSButton) {
+        let menu = NSMenu()
+        func option(_ title: String, _ action: Selector) {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        option("备用作业网页", #selector(fallback))
+        menu.addItem(.separator())
+        option("备用 aTrust 桌面", #selector(login))
+        if school != "-" { option("备用认证浏览器", #selector(legacyLogin)) }
+        menu.addItem(.separator())
+        option("启动网关", #selector(startGateway))
+        option("停止网关…", #selector(stopGateway))
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY+3), in: sender)
+    }
+
+    @objc func campusLogin() {
+        guard !changing, loginPane == nil, let p = bridge, let channel = input,
+              let output = responses else { return }
+        if querying {
+            info.stringValue = "正在完成上一项查询，结束后即可登录。"
+            return
+        }
+        stopProgress()
+        controls.forEach { $0.isEnabled = false }
+        pendingPage = nil
+        table?.removeFromSuperview()
+        table = nil
+        page?.navigationDelegate = nil
+        page?.stopLoading()
+        page?.removeFromSuperview()
+        page = nil
+        diagnostic = ""
+        note.stringValue = ""
+        info.stringValue = "校园 VPN  ·  登录窗口仅在本机显示"
+        let writer = channel.fileHandleForWriting
+        let queue = userEvents
+        let send: (String) -> Void = { line in
+            queue.async { try? writer.write(contentsOf: Data((line + "\n").utf8)) }
+        }
+        let pane = LoginPane(frame: content.bounds, automatic: school != "-", submit: send)
+        loginPane = pane
+        content.addSubview(pane)
+        send("login")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                while true {
+                    let (packet, image) = try LoginPacket.read(output.fileHandleForReading)
+                    let keepReading: Bool = DispatchQueue.main.sync {
+                        guard let self = self, self.bridge === p, self.loginPane === pane else { return false }
+                        if packet.auth == "end" {
+                            self.finishLogin(packet.result, p, output, send)
+                            return false
+                        }
+                        if let image = image, let number = packet.generation {
+                            pane.display(image, generation: number)
+                        } else if !pane.closing {
+                            pane.change(packet.auth)
+                        }
+                        return true
+                    }
+                    if !keepReading { return }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self = self, self.bridge === p else { return }
+                    self.disconnect()
+                    self.explain("登录窗口已关闭。请检查网关和 Mac 网络，再点「重新连接」。")
+                }
+            }
+        }
+    }
+
+    func finishLogin(_ result: String?, _ p: Process, _ output: Pipe, _ send: (String) -> Void) {
+        loginPane?.removeFromSuperview()
+        loginPane = nil
+        controls.forEach { $0.isEnabled = true }
+        connectedControls.forEach { $0.isEnabled = false }
+        signInButton.isEnabled = false
+        switch result {
+        case "connected", "cancel": loginNotice = ""
+        case "expired": loginNotice = "本次登录已超时，请重新点右上角的登录按钮。"
+        case "cleanup-error": loginNotice = "临时浏览器未能正常关闭，请在 Docker 中核对状态。校园 VPN 已保留。"
+        default: loginNotice = "无法显示登录窗口。请重试，或在「更多」里使用备用入口。"
+        }
+        explain("正在检查校园网络…")
+        send("resume")
+        readBridge(p, output)
     }
     @objc func startGateway() { openPanel(start: true) }
     @objc func stopGateway() {
@@ -590,7 +721,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                 if child.terminationStatus != 0 {
                     self.explain("未能完成操作。请检查 Docker、网关状态及网络基线。")
                 } else {
-                    self.explain("网关已停止。下次可点「启动网关」。")
+                    self.explain("网关已停止。下次请点「重新连接」或重新打开面板。")
                 }
             }
         }
