@@ -8,7 +8,9 @@ import secrets
 import ssl
 import subprocess
 import sys
+from contextlib import asynccontextmanager
 from functools import partial
+from pathlib import Path
 from time import monotonic
 
 from campus_vpn_gateway.cli import DEFAULT
@@ -342,46 +344,90 @@ async def answer(request, store, guard, host, cmd, *, closed=lambda: False):
     raise Refused("Unknown panel action")
 
 
-async def run(store, baseline, start_gateway=False):
-    guard = session_guard(store, baseline, confirm)
+@asynccontextmanager
+async def service(store, guard, start_gateway, inline):
     start = monotonic()
-    host, cmd = prepare(store, guard, start_gateway)
+    try:
+        host, cmd = await asyncio.to_thread(prepare, store, guard, start_gateway)
+    except Refused as exc:
+        status = {"Gateway stopped": "stopped", "Gateway not created": "stopped",
+                  "Route does not use the configured VPN interface": "signed-out"}.get(str(exc))
+        if not inline or not status:
+            raise
+        # Keep the same guarded session while the user signs in. No cluster
+        # proxy exists until the configured route has been verified.
+        print(json.dumps({"offline": status}), flush=True)
+        yield status, None
+        return
     bridge = Bridge(host, cmd)
-    loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader(limit=64)
-    transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
     try:
         async with await asyncio.start_server(bridge.handle, "127.0.0.1", 0, limit=8192) as server:
             port = server.sockets[0].getsockname()[1]
             # Stdout is an anonymous pipe to the parent app, not a terminal or log.
             print(json.dumps(dict(host=host, port=port, secret=bridge.secret,
                                   ready_ms=round((monotonic()-start)*1000))), flush=True)
-            while True:
-                try:
-                    request = await asyncio.wait_for(reader.readline(), 30)
-                except asyncio.TimeoutError:
+            yield host, cmd
+    finally:
+        await bridge.close()
+
+
+async def run(store, baseline, start_gateway=False, inline=False, school=None, tuna=False):
+    guard = session_guard(store, baseline, confirm)
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader(limit=64)
+    transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
+    try:
+        while True:
+            async with service(store, guard, start_gateway, inline) as (host, cmd):
+                start_gateway = False
+                while True:
+                    try:
+                        request = await asyncio.wait_for(reader.readline(), 30)
+                    except asyncio.TimeoutError:
+                        await asyncio.to_thread(guard)
+                        continue
+                    if not request:
+                        return
+                    if inline and request == b"login\n":
+                        break
+                    require(cmd is not None, "Sign in first")
+                    result = await answer(request, store, guard, host, cmd, closed=reader.at_eof)
                     await asyncio.to_thread(guard)
-                    continue
-                if not request:
-                    break
-                result = await answer(request, store, guard, host, cmd, closed=reader.at_eof)
-                await asyncio.to_thread(guard)
-                print(json.dumps(result), flush=True)
+                    print(json.dumps(result), flush=True)
+            # Only a native button press may start the login desktop. Close all
+            # WebKit streams first. The parent pipe never accepts a host or URL.
+            if __package__:
+                from .panel_login import sign_in
+            else:
+                folder = str(Path(__file__).resolve().parent)
+                if folder not in sys.path:
+                    sys.path.insert(0, folder)
+                from panel_login import sign_in
+            if not await sign_in(store, guard, reader, school, tuna, start=host == "stopped"):
+                return
     finally:
         transport.close()
-        await bridge.close()
-    guard()
+        guard()
 
 
 def main():
+    import re
     import stat
-    if (sys.platform != "darwin" or len(sys.argv) not in (2, 3)
+    args = sys.argv[2:]
+    start = args[:1] == ["--start"]
+    if start:
+        args = args[1:]
+    inline = len(args) == 3 and args[0] == "--inline" and args[2] in ("tuna", "debian")
+    if (sys.platform != "darwin" or len(sys.argv) < 2
             or sys.argv[1].count(",") > 1 or not all(map(valid_name, sys.argv[1].split(",")))
-            or sys.argv[2:] not in ([], ["--start"])
+            or args and (not inline or (args[1] != "-" and not re.fullmatch(
+                r"vpn\.(?:[a-zA-Z0-9][a-zA-Z0-9-]*\.)+[a-zA-Z]+", args[1])))
             or not all(stat.S_ISFIFO(os.fstat(s.fileno()).st_mode) for s in (sys.stdin, sys.stdout))):
         return 2
     try:
-        asyncio.run(run(Store(DEFAULT), sys.argv[1], sys.argv[2:] == ["--start"]))
+        school = args[1] if inline and args[1] != "-" else None
+        asyncio.run(run(Store(DEFAULT), sys.argv[1], start, inline, school,
+                        inline and args[2] == "tuna"))
         return 0
     except Refused as exc:
         message = str(exc)
