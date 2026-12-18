@@ -21,6 +21,70 @@ from campus_vpn_gateway.container import Container, execute
 from campus_vpn_gateway.network import observe, verify
 
 
+ROUTE_MISSING = "Route does not use the configured VPN interface"
+
+# Return one diagnostic word. Never read the login URL, the user's
+# credentials or the contents of any packets.
+TUNNEL_STATE = r'''set -eu
+test -d "/sys/class/net/$1" || { echo starting; exit 0; }
+routes=$(ip -4 route show table all dev "$1" type unicast)
+if [ -n "$routes" ]; then echo partial; exit 0; fi
+if [ -s /root/open-urls ]; then
+    age=$(( $(date +%s) - $(stat -c %Y /root/open-urls) ))
+    if [ "$age" -le 120 ]; then echo recent; exit 0; fi
+fi
+rx=$(cat "/sys/class/net/$1/statistics/rx_packets")
+if [ "$rx" -gt 0 ]; then echo inactive; else echo empty; fi'''
+
+
+def tunnel_state(vpn, cid):
+    result = vpn.docker("exec", cid, "sh", "-c", TUNNEL_STATE, "state", vpn.cfg.tunnel, timeout=8)
+    require(result in ("starting", "partial", "recent", "inactive", "empty"),
+            "Invalid gateway diagnostic")
+    return result
+
+
+class PendingRoute(Refused):
+    def __init__(self, vpn, info):
+        super().__init__(ROUTE_MISSING)
+        self.cid = info["Id"]
+        self.started = info["State"]["StartedAt"]
+        self.endpoint = vpn.endpoint
+        self.config = vpn.cfg
+        self.state = tunnel_state(vpn, self.cid)
+
+
+def restart_inactive(store, guard, pending):
+    """One explicit recovery action, restricted to the observed inactive gateway."""
+    require(isinstance(pending, PendingRoute) and pending.state == "inactive",
+            "Gateway recovery unavailable")
+    with store.lock():
+        guard()
+        vpn = Container(store, store.config())
+        info = vpn.active()
+        require(vpn.cfg == pending.config and vpn.endpoint == pending.endpoint
+                and info["Id"] == pending.cid and info["State"]["StartedAt"] == pending.started,
+                "Gateway changed")
+        # Another client might have started signing in since the alert opened.
+        if vpn.docker("ps", "--quiet", "--filter",
+                      "label=io.github.dragonxia-ctrl.campus-vpn-gateway.browser"):
+            return False
+        try:
+            vpn.proxy()
+        except Refused as exc:
+            if str(exc) != ROUTE_MISSING:
+                raise
+        else:
+            return False
+        if tunnel_state(vpn, pending.cid) != "inactive":
+            return False
+        guard()
+        vpn.docker("container", "restart", "--timeout=-1", pending.cid, timeout=60)
+        guard()
+        require(vpn.active()["Id"] == pending.cid, "Gateway changed")
+        return True
+
+
 def check_request(raw, host, secret):
     """No forwarding of HTTP headers, no arbitrary host, no proxy credential on the wire."""
     if len(raw) > 8192 or not raw.endswith(b"\r\n\r\n"):
@@ -51,9 +115,17 @@ def check_request(raw, host, secret):
 def guarded_command(vpn):
     # Preserve the original, full container ID for the lifetime of this panel.
     # A Docker restart or VPN reconnect never redirects a stream to a new container.
-    cid = vpn.active()["Id"]
+    info = vpn.active()
+    cid = info["Id"]
     endpoint = vpn.endpoint
-    require(vpn.proxy()[5] == cid and vpn.endpoint == endpoint, "Gateway changed")
+    try:
+        proxy = vpn.proxy()
+    except Refused as exc:
+        if str(exc) != ROUTE_MISSING:
+            raise
+        require(vpn.endpoint == endpoint, "Gateway changed")
+        raise PendingRoute(vpn, info) from None
+    require(proxy[5] == cid and vpn.endpoint == endpoint, "Gateway changed")
     cfg = vpn.cfg
     # Each new stream checks the route again in the same exec as socat. Values are
     # validated by Config and passed as positional parameters, not interpolated shell.
@@ -376,7 +448,7 @@ async def ready(store, guard, start_gateway, closed=None, *, retry_route=True):
                 raise
             # Only read-only preparation can retry. Never repeat a start or SSH request.
             limit = {"Another operation holds the gateway lock": 65,
-                     "Route does not use the configured VPN interface": 8 if retry_route else 0,
+                     ROUTE_MISSING: 8 if retry_route else 0,
                      "Docker command failed. Check the local engine, image and container state": 12}
             if monotonic() - started >= limit.get(str(exc), 0):
                 raise
@@ -390,13 +462,16 @@ async def service(store, guard, start_gateway, inline, closed=None, *, retry_rou
         host, cmd = await ready(store, guard, start_gateway, closed, retry_route=retry_route)
     except Refused as exc:
         status = {"Gateway stopped": "stopped", "Gateway not created": "stopped",
-                  "Route does not use the configured VPN interface": "route-pending"}.get(str(exc))
+                  ROUTE_MISSING: "route-pending"}.get(str(exc))
         if not inline or not status:
             raise
         # Keep the same guarded session while the user signs in. No cluster
         # proxy exists until the configured route has been verified.
-        print(json.dumps({"offline": status}), flush=True)
-        yield status, None
+        message = {"offline": status}
+        if isinstance(exc, PendingRoute):
+            message["tunnel"] = exc.state
+        print(json.dumps(message), flush=True)
+        yield exc if isinstance(exc, PendingRoute) else status, None
         return
     bridge = Bridge(host, cmd, guard)
     try:
@@ -442,7 +517,11 @@ async def run(store, baseline, start_gateway=False, inline=False, school=None, t
                     if outer and request == b"recheck\n":
                         await asyncio.to_thread(guard)
                         continue
-                    if inline and cmd is None and host == "route-pending" and request == b"route\n":
+                    if inline and cmd is None and isinstance(host, PendingRoute) and request == b"recover\n":
+                        await asyncio.to_thread(restart_inactive, store, guard, host)
+                        rechecking = True
+                        break
+                    if inline and cmd is None and host != "stopped" and request == b"route\n":
                         # Reuse the user's network decision. Never repeat a gateway
                         # start, open a desktop or send SSH while waiting for a route.
                         rechecking = True

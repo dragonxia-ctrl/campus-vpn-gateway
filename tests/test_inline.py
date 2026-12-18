@@ -205,6 +205,38 @@ class Flow(unittest.IsolatedAsyncioTestCase):
                 async with panel_bridge.service(self.store, self.guard, False, False):
                     self.fail("Legacy mode should fail closed")
 
+    async def test_tunnel_diagnostic_only_sends_status_and_never_starts_listener(self):
+        self.vpn.docker.return_value = "inactive"
+        pending = panel_bridge.PendingRoute(self.vpn, {"Id": "a"*64, "State": {"StartedAt": "t"}})
+        with patch.object(panel_bridge, "prepare", side_effect=pending), \
+                patch.object(asyncio, "start_server") as server, patch("builtins.print") as output:
+            async with panel_bridge.service(self.store, self.guard, False, True) as result:
+                self.assertEqual(result, (pending, None))
+            server.assert_not_called()
+            output.assert_called_once_with('{"offline": "route-pending", "tunnel": "inactive"}',
+                                           flush=True)
+
+    async def test_only_explicit_recovery_request_can_restart_and_only_once(self):
+        loop = asyncio.get_running_loop()
+        self.vpn.docker.return_value = "inactive"
+        pending = panel_bridge.PendingRoute(self.vpn, {"Id": "a"*64, "State": {"StartedAt": "t"}})
+        for actions, count in ((b"route\nroute\n", 0), (b"recover\nroute\n", 1)):
+            reader = stream(actions)
+            reader.feed_eof()
+            with patch.object(panel_bridge, "session_guard", return_value=self.guard), \
+                    patch.object(loop, "connect_read_pipe", return_value=(Mock(), None)), \
+                    patch.object(asyncio, "StreamReader", return_value=reader), \
+                    patch.object(panel_bridge, "prepare", side_effect=pending), \
+                    patch.object(panel_bridge, "restart_inactive") as restart, \
+                    patch.object(panel_bridge, "answer") as answer, \
+                    patch.object(login, "sign_in") as sign_in, patch("builtins.print"):
+                await panel_bridge.run(self.store, "initial", inline=True)
+            self.assertEqual(restart.call_count, count)
+            if count:
+                restart.assert_called_once_with(self.store, self.guard, pending)
+            answer.assert_not_awaited()
+            sign_in.assert_not_awaited()
+
     async def test_route_recovery_reuses_guard_and_never_restarts_or_opens_login(self):
         loop = asyncio.get_running_loop()
         reader = stream(b"route\nroute\njobs\n")

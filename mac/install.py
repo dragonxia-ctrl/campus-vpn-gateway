@@ -67,7 +67,7 @@ def main():
                     CFBundleExecutable=binary.name, CFBundleName="Campus Panel",
                     CFBundleDisplayName="Campus Panel", CFBundlePackageType="APPL",
                     CFBundleDevelopmentRegion="en", CFBundleLocalizations=["en"],
-                    CFBundleShortVersionString="1.3.2", CFBundleVersion="13",
+                    CFBundleShortVersionString="1.4.1", CFBundleVersion="15",
                     CVGSchool=args.cas_host or "-", CVGTuna=args.tuna,
                     CVGQueueFirst=args.queue_first, CVGOuterVPN=args.outer_vpn,
                     LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True,

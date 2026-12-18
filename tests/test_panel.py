@@ -22,6 +22,74 @@ REQUEST = (b"CONNECT 192.0.2.7:443 HTTP/1.1\r\nHost: 192.0.2.7:443\r\n"
            b"Proxy-Authorization: " + AUTH + b"\r\n\r\n")
 
 
+class TunnelRecovery(unittest.TestCase):
+    def setUp(self):
+        self.store = MagicMock()
+        self.guard = Mock()
+        self.vpn = Mock(endpoint="unix:///fixture", cfg=SimpleNamespace(host=HOST, tunnel="utun7"))
+        self.info = {"Id": "a"*64, "State": {"StartedAt": "start-1"}}
+        self.vpn.active.return_value = self.info
+        self.vpn.proxy.side_effect = Refused(panel.ROUTE_MISSING)
+        self.vpn.docker.return_value = "inactive"
+        self.pending = panel.PendingRoute(self.vpn, self.info)
+        self.vpn.docker.reset_mock()
+
+    def recover(self):
+        with patch.object(panel, "Container", return_value=self.vpn):
+            return panel.restart_inactive(self.store, self.guard, self.pending)
+
+    def test_recovery_targets_only_observed_inactive_container(self):
+        self.vpn.docker.side_effect = ["", "inactive", "ok"]
+        self.assertTrue(self.recover())
+        self.assertEqual(self.vpn.docker.call_count, 3)
+        self.vpn.docker.assert_called_with("container", "restart", "--timeout=-1", "a"*64,
+                                           timeout=60)
+        self.assertEqual(self.guard.call_count, 3)
+        self.vpn.stop.assert_not_called()
+        self.vpn.start.assert_not_called()
+
+    def test_recovery_refuses_stale_approval(self):
+        for info in (dict(self.info, Id="b"*64), dict(self.info, State={"StartedAt": "start-2"})):
+            self.vpn.active.return_value = info
+            self.assertRaisesRegex(Refused, "Gateway changed", self.recover)
+        self.vpn.active.return_value = self.info
+        self.vpn.endpoint = "unix:///changed"
+        self.assertRaisesRegex(Refused, "Gateway changed", self.recover)
+        self.vpn.docker.assert_not_called()
+
+    def test_skip_when_browser_is_active_or_route_is_restored(self):
+        self.vpn.docker.side_effect = ["browser"]
+        self.assertFalse(self.recover())
+        self.vpn.proxy.assert_not_called()
+        self.vpn.docker.side_effect = [""]
+        self.vpn.proxy.side_effect = None
+        self.assertFalse(self.recover())
+        self.assertEqual(self.vpn.docker.call_count, 2)
+
+    def test_never_restart_for_other_tunnel_states(self):
+        for state in ("partial", "recent", "empty", "starting"):
+            self.vpn.docker.side_effect = ["", state]
+            self.assertFalse(self.recover())
+            self.vpn.docker.side_effect = [state]
+            original = self.pending
+            self.pending = panel.PendingRoute(self.vpn, self.info)
+            self.assertRaisesRegex(Refused, "recovery unavailable", self.recover)
+            self.pending = original
+        self.assertFalse(any(call.args[0] == "container" for call in self.vpn.docker.call_args_list))
+
+    def test_guard_change_blocks_restart_and_unexpected_diagnostics_fail_closed(self):
+        self.vpn.docker.side_effect = ["", "inactive"]
+        self.guard.side_effect = [None, Refused("Host network changed")]
+        self.assertRaisesRegex(Refused, "Host network changed", self.recover)
+        self.vpn.docker.side_effect = ["invalid"]
+        self.assertRaisesRegex(Refused, "Invalid gateway diagnostic", panel.guarded_command, self.vpn)
+
+    def test_no_replay_of_timed_out_restart(self):
+        self.vpn.docker.side_effect = ["", "inactive", Refused("Command timed out")]
+        self.assertRaisesRegex(Refused, "Command timed out", self.recover)
+        self.assertEqual(self.vpn.docker.call_count, 3)
+
+
 class Policy(unittest.TestCase):
     def test_queue_uses_one_strict_read_only_session(self):
         store = MagicMock()
