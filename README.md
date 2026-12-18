@@ -1,7 +1,7 @@
 <h1 align="center">Campus VPN Gateway</h1>
 
 <p align="center">
-  <a href="README.zh-CN.md"><img src="docs/assets/zh-CN.svg" alt="切换到简体中文" height="24"></a>
+  <a href="README.zh-CN.md"><img src="docs/assets/zh-CN.svg" alt="Chinese" height="24"></a>
   &nbsp;
   <a href="https://github.com/dragonxia-ctrl/campus-vpn-gateway/actions/workflows/ci.yml"><img src="https://github.com/dragonxia-ctrl/campus-vpn-gateway/actions/workflows/ci.yml/badge.svg" alt="Gateway CI" height="24"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-16675c" alt="MIT license" height="24"></a>
@@ -118,43 +118,45 @@ cd ~/campus-vpn-gateway
 .venv/bin/python -I mac/install.py --baseline initial --queue-first
 ```
 
-The installer creates **集群面板.app** on the Desktop and leaves existing copies untouched. The controls are in Chinese. With `--queue-first`, opening or reconnecting the panel runs one `squeue --me` query over SSH. Omit the flag to open the HTTPS jobs page first.
+The installer creates **Campus Panel.app** on the Desktop. It leaves existing copies untouched. With `--queue-first`, opening or reconnecting the panel runs one `squeue --me` query over SSH. Omit the flag to open the HTTPS jobs page first.
 
 **Resume after sleep.** Add `--outer-vpn` to the installer command if you use a full-tunnel macOS IPsec VPN as your primary IPv4 connection. When upgrading, run `.venv/bin/python -m pip install .` in the checkout first. Use the default mode for ordinary Wi-Fi, split tunnels or other VPN types.
 
-1. Connect the outer VPN in System Settings. Verify your Wi-Fi, VPN and internet access before clicking **记住此网络并继续** (Remember this network). Choose **仅本次使用当前网络** for one session. Cancel if you cannot explain the change.
-2. Leave the panel open. It pauses for sleep and leaves the campus gateway running. After wake, reconnect the outer VPN yourself. The panel waits for three matching observations, checks the campus tunnel and restores the start view. If campus authentication expired, click **统一认证**. The panel never switches your VPN or resubmits jobs.
+1. Connect the outer VPN in System Settings. Verify your Wi-Fi, VPN and internet access before clicking **Remember and Continue**. Choose **Use Once** for one session. Cancel if you cannot explain the change.
+2. Leave the panel open. It pauses for sleep and leaves the campus gateway running. After wake, reconnect the outer VPN yourself. The panel waits for three matching observations, checks the campus tunnel and restores the start view. If campus authentication expired, click **Open aTrust**. The panel never switches your VPN or resubmits jobs.
 3. Approve each combination of physical network and outer VPN once. The panel can restore a known combination after switching between home Wi-Fi, a hotspot and Ethernet, renewing a DHCP address within the same subnet, or receiving a new tunnel address. A new VPN service, server, DNS, proxy or other route still requires review.
 4. Version 1.2 saved no physical gateway identifier. Confirm once more after upgrading. Unidentified gateways allow one session only. The panel does not read Wi-Fi names. A gateway fingerprint cannot establish that a network is trustworthy. The panel remembers up to eight combinations per baseline set. To revoke approvals, quit the panel and move the `panel-network-*.json` files out of `~/.config/campus-vpn-gateway/`. Original baselines and CLI checks stay unchanged.
 
 **Sign in inside the panel.** If your school uses the CAS path described below, add `--cas-host vpn.example.edu` to the installer command, replacing the example with the official VPN hostname.
 
-1. Click **统一认证** (Sign in). If the gateway is stopped, the button reads **启动并登录** (Start and sign in).
+1. Click **Open aTrust**. If the gateway is stopped, click **Start and Sign In**. If the route is already active, the button reads **School Sign In**.
 2. Select the school login method in aTrust. Review the terms and click **Log In**. The school sign-in page opens in the same window.
-3. Verify the domain and complete the school's authentication. When the campus route appears, the panel closes the temporary browser and reconnects. If the route already existed, click **返回队列** to return manually.
+3. Verify the domain and complete the school's authentication. When the campus route appears, the panel closes the temporary browser and reconnects. If you opened aTrust only to check an existing connection, click **Return to Panel** before opening the browser.
 
-The login view needs no Terminal window or display password. It lasts up to 15 minutes. Use **返回 aTrust** to request a new link if the previous one expires.
+The login view needs no Terminal window or display password. It lasts up to 15 minutes. Leave it open after school verification. **Back to aTrust** shows the client while Firefox completes the handoff. **Open Browser** returns to the same browser. A fresh client request opens a new browser automatically. **Cancel Sign-In** closes the temporary browser.
+
+**Signed in but still waiting for the campus route?** School authentication and cluster access are separate. Keep the browser open until the panel returns. On the main screen the panel checks again after five seconds, then slows to once every 20 seconds after four attempts. It opens your selected start view once the route is verified. If aTrust stays connected without a cluster route, check whether your school grants VPN access to the cluster. The panel does not change routes or fall back to a direct connection.
 
 | Control | Action |
 | --- | --- |
-| 我的队列 | Refresh up to 100 jobs with ID, state and elapsed time. ⌘R refreshes the selected start view. |
-| 作业网页 | Open `/jobs` on the same host over HTTPS on port 443. |
-| 重新连接 | Check the network and reconnect after signing in. |
-| 统一认证 · 校园登录 | Open aTrust inside the panel and hand off to the browser if the school hostname is configured. |
-| 更多 | Access fallback viewers and gateway controls. Stopping requires confirmation. Closing the window leaves the VPN running. |
+| My Queue | Refresh up to 100 jobs with ID, state and elapsed time. ⌘R refreshes the selected start view. |
+| Jobs Website | Open `/jobs` on the same host over HTTPS on port 443. |
+| Reconnect | Check the network and reconnect after signing in. |
+| School Sign In / Open aTrust | Open aTrust inside the panel and hand off to the browser if the school hostname is configured. |
+| More | Access fallback viewers and gateway controls. Stopping requires confirmation. Closing the window leaves the VPN running. |
 
 <details>
 <summary>Panel options, SSH errors and HTTPS certificates</summary>
 
 - `--alternate-baseline before-login` allows a second saved network at startup. The panel keeps the matching baseline throughout the session. Only accept a one-time network change if you recognize it. This in-memory comparison cannot verify earlier changes.
-- `--cas-host vpn.example.edu` adds the **统一认证** button for compatible schools. Keep this personal build private. `--tuna` affects only the Firefox build.
-- The embedded login uses the panel's current network check. Only the fallback browser shortcuts in **更多** check the network separately. If Terminal lists network changes, type `1` and press Return only if you recognize the changes and your usual apps still work. Return alone cancels.
+- `--cas-host vpn.example.edu` adds the **School Sign In** button for compatible schools. Keep this personal build private. `--tuna` affects only the Firefox build.
+- The embedded login uses the panel's current network check. Only the fallback browser shortcuts in **More** check the network separately. If Terminal lists network changes, type `1` and press Return only if you recognize the changes and your usual apps still work. Return alone cancels.
 - If the relay times out connecting to port 22 before SSH starts, the panel rechecks the gateway and VPN route and retries once. `tcp-timeout` means both attempts timed out (10 s, then 25 s). Check whether the login node accepts SSH over the campus VPN. An HTTPS response on port 443 alone cannot confirm this.
 - `ssh-timeout` means the panel timed out waiting for the first SSH response. `slurm-timeout` means SSH sent the queue command but the result took too long. The panel never retries authentication or a command it has sent.
 - For `auth` or `agent`, check the account and locally unlocked key. The SSH agent is never forwarded. For `host-key`, verify the server with your administrator before retrying.
 - The native panel has no 15-minute timer. VPN and site sessions can still expire. Page timing includes the server and page resources. It cannot isolate VPN latency.
-- WebKit accepts one HTTPS origin. After a queue `tcp-timeout`, clicking **作业网页** first checks port 443 and the TLS certificate. The panel also runs this check on a TLS error or if the page hasn't started loading after 15 seconds. The check verifies the IP against the host CA bundle and sends no HTTP request. If certificate validation fails, ask the administrator for the supported hostname and certificate. Never bypass warnings. **我的队列** uses SSH independently.
-- For cross-site sign-in on the jobs portal, **更多 → 备用作业网页** opens the temporary Firefox browser. You can also run `./browser.command --jobs` after VPN login. This checks the route at launch and sets the initial page only. The browser can reach other sites and the portal may offer actions that modify jobs.
+- WebKit accepts one HTTPS origin. After a queue `tcp-timeout`, clicking **Jobs Website** first checks port 443 and the TLS certificate. The panel also runs this check on a TLS error or if the page hasn't started loading after 15 seconds. The check verifies the IP against the host CA bundle and sends no HTTP request. If certificate validation fails, ask the administrator for the supported hostname and certificate. Never bypass warnings. **My Queue** uses SSH independently.
+- For cross-site sign-in on the jobs portal, **More → Open Jobs in Firefox** opens the temporary Firefox browser. You can also run `./browser.command --jobs` after VPN login. This checks the route at launch and sets the initial page only. The browser can reach other sites and the portal may offer actions that modify jobs.
 
 </details>
 
@@ -177,7 +179,7 @@ When aTrust requires web authentication on macOS, leave the gateway running. Use
 
 **The portal keeps showing a download page.** If your school uses `https://vpn.example.edu/passport/v1/public/casLogin`, start a fresh single sign-on request in aTrust. Keep the link window open and run `./browser.command vpn.example.edu --cas`. The helper checks the origin and path of the [client’s last login request](https://github.com/docker-easyconnect/docker-easyconnect/blob/master/docker-root/usr/bin/xdg-open) and passes it to Firefox. Never paste or share that URL. If it expires, start again in aTrust.
 
-For an empty `lang` and matching `sfDomain` with no other parameters, a local page offers **中文登录** (`zh-CN`), English, the VPN homepage or the unchanged request. Other requests pass through unchanged. Go back if the school rejects the selected language.
+For an empty `lang` and matching `sfDomain` with no other parameters, the panel requests English (`en-US`). The standalone browser helper offers **Continue in English**, **Use Chinese**, the VPN homepage or the unchanged request. Other queries pass through unchanged. The school and aTrust control the language of their own pages.
 
 **Downloads are slow.** Add `--tuna` to use the [Tsinghua mirror](https://mirrors.tuna.tsinghua.edu.cn/help/debian/) alongside the Debian and security repositories. APT still verifies signatures and hashes. The mirror sees package requests. The build receives no school domain. Run one build at a time.
 

@@ -84,9 +84,9 @@ class Flow(unittest.IsolatedAsyncioTestCase):
             self.vpn.docker.return_value = raw
             self.assertEqual(login.probe(self.vpn, "a"*64), expected)
         plain = self.flow.prefix+"lang=&sfDomain=example.edu"
-        self.assertEqual(login.chinese_entry(plain), plain.replace("lang=", "lang=zh-CN"))
+        self.assertEqual(login.english_entry(plain), plain.replace("lang=", "lang=en-US"))
         for extra in ("&token=test", "&lang=", ".other"):
-            self.assertEqual(login.chinese_entry(plain+extra), plain+extra)
+            self.assertEqual(login.english_entry(plain+extra), plain+extra)
 
     async def test_route_transition_only_and_check_id(self):
         with patch.object(login, "Container", return_value=self.vpn):
@@ -125,6 +125,7 @@ class Flow(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_during_preparation_never_launches_browser(self):
         self.vpn.docker.return_value = "off\n12\nnew"
         self.reader.feed_data(b"cancel\n")
+        self.flow.screen = AsyncMock(return_value="browser")
         self.flow.link = Mock(return_value="fixture")
         with patch.object(login, "Container", return_value=self.vpn), \
                 patch.object(login, "send"), patch.object(login.web_login, "build", return_value="x"), \
@@ -132,6 +133,54 @@ class Flow(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.flow.run(), "cancel")
             launch.assert_not_called()
             self.vpn.stop.assert_not_called()
+
+    async def test_checking_client_during_handoff_preserves_one_browser(self):
+        self.vpn.docker.return_value = "off"
+        self.flow.link = Mock(return_value="fixture")
+        self.flow.build = AsyncMock(return_value="image")
+        actions = iter(["browser", "client", "browser", "client", "connected"])
+        events = []
+
+        async def view(cid, code, browser):
+            events.append("browser" if browser else "client")
+            return next(actions)
+
+        self.flow.screen = view
+        with patch.object(login, "Container", return_value=self.vpn), patch.object(login, "send"), \
+                patch.object(login.web_login, "launch", return_value=("b"*64, "owner")) as launch, \
+                patch.object(login.web_login, "deliver_login") as deliver, \
+                patch.object(login.web_login, "display_code", return_value="test0001"), \
+                patch.object(login.web_login, "stop_browser", side_effect=lambda *a: events.append("stop")):
+            self.assertEqual(await self.flow.run(), "connected")
+        self.assertEqual(events, ["client", "browser", "client", "browser", "client", "stop"])
+        launch.assert_called_once()
+        deliver.assert_called_once()
+        self.vpn.stop.assert_not_called()
+
+    async def test_new_request_during_handoff_replaces_previous_browser(self):
+        self.flow.revision = "old"
+        self.vpn.docker.return_value = "off\n1\nnew"
+        self.flow.screen = AsyncMock(return_value="client")
+        with patch.object(login, "Container", return_value=self.vpn), patch.object(login, "send"):
+            self.flow.begin(False)
+            self.assertIsNone(self.flow.status(watch_request=False))
+            self.assertEqual(self.flow.revision, "old")
+            self.flow.client_screen = AsyncMock(side_effect=lambda action: self.flow.status())
+            self.assertEqual(await self.flow.browser_screens("b"*64, b"test0001"), "browser")
+            self.assertEqual(self.flow.revision, "new")
+            self.flow.screen.assert_awaited_once()
+
+    async def test_reopening_client_does_not_replay_recent_school_request(self):
+        self.vpn.docker.return_value = "off\n12\nold"
+        self.flow.screen = AsyncMock(return_value="cancel")
+        with patch.object(login, "Container", return_value=self.vpn), \
+                patch.object(login, "send"), patch.object(login.web_login, "launch") as launch:
+            self.assertEqual(await self.flow.run(), "cancel")
+            self.flow.screen.assert_awaited_once_with("a"*64, b"test0000", False)
+            self.assertIsNone(self.flow.status())
+            self.vpn.docker.return_value = "off\n1\nnew"
+            self.assertEqual(self.flow.status(), "browser")
+            launch.assert_not_called()
 
     async def test_display_close_uses_private_parent_pipe(self):
         @asynccontextmanager
@@ -150,8 +199,35 @@ class Flow(unittest.IsolatedAsyncioTestCase):
                 "Route does not use the configured VPN interface")), \
                 patch.object(panel_bridge.asyncio, "start_server") as server, patch("builtins.print"):
             async with panel_bridge.service(self.store, self.guard, False, True) as result:
-                self.assertEqual(result, ("signed-out", None))
+                self.assertEqual(result, ("route-pending", None))
             server.assert_not_called()
             with self.assertRaises(Refused):
                 async with panel_bridge.service(self.store, self.guard, False, False):
                     self.fail("Legacy mode should fail closed")
+
+    async def test_route_recovery_reuses_guard_and_never_restarts_or_opens_login(self):
+        loop = asyncio.get_running_loop()
+        reader = stream(b"route\nroute\njobs\n")
+        reader.feed_eof()
+        transport = Mock()
+        missing = Refused("Route does not use the configured VPN interface")
+        server = MagicMock()
+        server.__aenter__.return_value = server
+        server.sockets[0].getsockname.return_value = ("127.0.0.1", 12345)
+        with patch.object(panel_bridge, "session_guard", return_value=self.guard) as guard, \
+                patch.object(loop, "connect_read_pipe", return_value=(transport, None)), \
+                patch.object(asyncio, "StreamReader", return_value=reader), \
+                patch.object(asyncio, "start_server", return_value=server) as listen, \
+                patch.object(panel_bridge, "prepare", side_effect=[
+                    missing, missing, ("192.0.2.1", ["verified"])]) as prepare, \
+                patch.object(panel_bridge, "answer", return_value={"jobs": []}) as answer, \
+                patch.object(login, "sign_in") as sign_in, patch("builtins.print"):
+            await panel_bridge.run(self.store, "initial", start_gateway=True, inline=True)
+        self.assertEqual([c.args for c in prepare.call_args_list],
+                         [(self.store, self.guard, start) for start in (True, False, False)])
+        guard.assert_called_once()
+        listen.assert_awaited_once()
+        sign_in.assert_not_awaited()
+        answer.assert_awaited_once_with(b"jobs\n", self.store, self.guard, "192.0.2.1",
+                                        ["verified"], closed=reader.at_eof)
+        transport.close.assert_called_once()

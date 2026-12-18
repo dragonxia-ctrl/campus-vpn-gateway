@@ -363,7 +363,7 @@ async def answer(request, store, guard, host, cmd, *, closed=lambda: False):
     raise Refused("Unknown panel action")
 
 
-async def ready(store, guard, start_gateway, closed=None):
+async def ready(store, guard, start_gateway, closed=None, *, retry_route=True):
     """Wait for the old read-only query to release its lock or a tunnel to resume."""
     started = monotonic()
     while True:
@@ -376,7 +376,7 @@ async def ready(store, guard, start_gateway, closed=None):
                 raise
             # Only read-only preparation can retry. Never repeat a start or SSH request.
             limit = {"Another operation holds the gateway lock": 65,
-                     "Route does not use the configured VPN interface": 8,
+                     "Route does not use the configured VPN interface": 8 if retry_route else 0,
                      "Docker command failed. Check the local engine, image and container state": 12}
             if monotonic() - started >= limit.get(str(exc), 0):
                 raise
@@ -384,13 +384,13 @@ async def ready(store, guard, start_gateway, closed=None):
 
 
 @asynccontextmanager
-async def service(store, guard, start_gateway, inline, closed=None):
+async def service(store, guard, start_gateway, inline, closed=None, *, retry_route=True):
     start = monotonic()
     try:
-        host, cmd = await ready(store, guard, start_gateway, closed)
+        host, cmd = await ready(store, guard, start_gateway, closed, retry_route=retry_route)
     except Refused as exc:
         status = {"Gateway stopped": "stopped", "Gateway not created": "stopped",
-                  "Route does not use the configured VPN interface": "signed-out"}.get(str(exc))
+                  "Route does not use the configured VPN interface": "route-pending"}.get(str(exc))
         if not inline or not status:
             raise
         # Keep the same guarded session while the user signs in. No cluster
@@ -424,10 +424,13 @@ async def run(store, baseline, start_gateway=False, inline=False, school=None, t
     reader = asyncio.StreamReader(limit=64)
     transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
     try:
+        rechecking = False
         while True:
             async with service(store, guard, start_gateway, inline,
-                               reader.at_eof if outer else None) as (host, cmd):
+                               reader.at_eof if outer else None,
+                               retry_route=not rechecking) as (host, cmd):
                 start_gateway = False
+                rechecking = False
                 while True:
                     try:
                         request = await asyncio.wait_for(reader.readline(), 30)
@@ -439,12 +442,19 @@ async def run(store, baseline, start_gateway=False, inline=False, school=None, t
                     if outer and request == b"recheck\n":
                         await asyncio.to_thread(guard)
                         continue
+                    if inline and cmd is None and host == "route-pending" and request == b"route\n":
+                        # Reuse the user's network decision. Never repeat a gateway
+                        # start, open a desktop or send SSH while waiting for a route.
+                        rechecking = True
+                        break
                     if inline and request == b"login\n":
                         break
-                    require(cmd is not None, "Sign in first")
+                    require(cmd is not None, "Campus route unavailable")
                     result = await answer(request, store, guard, host, cmd, closed=reader.at_eof)
                     await asyncio.to_thread(guard)
                     print(json.dumps(result), flush=True)
+            if rechecking:
+                continue
             # Only a native button press may start the login desktop. Close all
             # WebKit streams first. The parent pipe never accepts a host or URL.
             if __package__:
