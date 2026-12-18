@@ -19,6 +19,7 @@ struct Review: Decodable {
 
 struct Offline: Decodable {
     let offline: String
+    let tunnel: String?
 }
 
 struct NetworkReady: Decodable {
@@ -36,6 +37,34 @@ struct Result: Decodable {
     let tls: String?
     let error: String?
     let retried: Bool?
+}
+
+enum PanelAppearance: String, CaseIterable {
+    case system = "System", light = "Light", dark = "Dark"
+
+    static let key = "PanelAppearance"
+    var appearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+// Resolve the semantic background on every appearance change. A CGColor
+// assigned once to the layer would keep its original light or dark value.
+final class PanelSurface: NSView {
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // AppKit can invalidate a region larger than this view, including the toolbar.
+        NSColor.textBackgroundColor.setFill()
+        dirtyRect.intersection(bounds).fill()
+    }
 }
 
 @MainActor
@@ -64,6 +93,8 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var networkCheck: DispatchWorkItem?
     var routeCheck: DispatchWorkItem?
     var routeAttempts = 0
+    lazy var recoveryButton = button("Restart Gateway…", "arrow.triangle.2.circlepath",
+                                     #selector(recoverGateway))
     var loginPane: LoginPane?
     var controls: [NSButton] = []
     var connectedControls: [NSButton] = []
@@ -73,7 +104,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     let school = Bundle.main.object(forInfoDictionaryKey: "CVGSchool") as? String ?? "-"
     let tuna = Bundle.main.object(forInfoDictionaryKey: "CVGTuna") as? Bool ?? false
     let info = NSTextField(labelWithString: "Checking the gateway…")
-    let content = NSView()
+    let content = PanelSurface()
     let note = NSTextField(wrappingLabelWithString: "")
     let root = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("campus-vpn-gateway")
     let baseline = Bundle.main.object(forInfoDictionaryKey: "CVGBaseline") as? String ?? "initial"
@@ -89,7 +120,30 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         return b
     }
 
+    func appearancePicker() -> NSSegmentedControl {
+        let modes = PanelAppearance.allCases
+        let saved = UserDefaults.standard.string(forKey: PanelAppearance.key) ?? ""
+        let mode = PanelAppearance(rawValue: saved) ?? .system
+        NSApp.appearance = mode.appearance
+        let picker = NSSegmentedControl(labels: modes.map(\.rawValue), trackingMode: .selectOne,
+                                        target: self, action: #selector(changeAppearance(_:)))
+        picker.selectedSegment = modes.firstIndex(of: mode)!
+        picker.setAccessibilityLabel("Panel appearance")
+        picker.setToolTip("Follow the Mac appearance", forSegment: 0)
+        picker.setToolTip("Use light mode", forSegment: 1)
+        picker.setToolTip("Use dark mode", forSegment: 2)
+        return picker
+    }
+
+    @objc func changeAppearance(_ picker: NSSegmentedControl) {
+        guard PanelAppearance.allCases.indices.contains(picker.selectedSegment) else { return }
+        let mode = PanelAppearance.allCases[picker.selectedSegment]
+        UserDefaults.standard.set(mode.rawValue, forKey: PanelAppearance.key)
+        NSApp.appearance = mode.appearance
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let appearance = appearancePicker()
         let bar = NSMenu()
         let app = NSMenuItem()
         bar.addItem(app)
@@ -122,7 +176,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         signInButton.isEnabled = false
         controls = [jobs, refresh, retry, signInButton, more]
         connectedControls = [jobs, refresh]
-        let header = NSStackView(views: [jobs, refresh, retry, spacer, signInButton, more])
+        let header = NSStackView(views: [jobs, refresh, retry, spacer, appearance, signInButton, more])
         header.spacing = 10
         let footer = NSTextField(labelWithString: "Closing this window keeps the VPN running.")
         footer.textColor = .secondaryLabelColor
@@ -130,6 +184,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         info.lineBreakMode = .byTruncatingTail
         let bottom = NSStackView(views: [info, NSView(), footer])
         let view = window.contentView!
+        content.clipsToBounds = true
         for v in [header, content, bottom] {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
@@ -138,8 +193,9 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         note.font = .systemFont(ofSize: 17, weight: .medium)
         note.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(note)
-        content.wantsLayer = true
-        content.layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+        recoveryButton.isHidden = true
+        recoveryButton.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(recoveryButton)
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: view.topAnchor, constant: 11),
             header.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
@@ -153,7 +209,9 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             bottom.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -9),
             note.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             note.centerYAnchor.constraint(equalTo: content.centerYAnchor),
-            note.widthAnchor.constraint(equalToConstant: 620)
+            note.widthAnchor.constraint(equalToConstant: 620),
+            recoveryButton.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            recoveryButton.topAnchor.constraint(equalTo: note.bottomAnchor, constant: 20)
         ])
         window.center()
         window.makeKeyAndOrderFront(nil)
@@ -328,14 +386,45 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         routeCheck?.cancel()
         routeCheck = nil
         routeAttempts = 0
+        recoveryButton.isHidden = true
     }
 
-    func waitForRoute(_ p: Process) {
+    @objc func recoverGateway() {
+        guard let p = bridge, !querying, !changing, !recoveryButton.isHidden,
+              loginPane == nil, page == nil else { return }
+        routeCheck?.cancel()
+        let dialog = NSAlert()
+        dialog.messageText = "Restart the campus gateway?"
+        dialog.informativeText = "This can close campus connections and require a new school sign-in. Your Mac VPN and submitted jobs will stay running."
+        dialog.addButton(withTitle: "Cancel")
+        dialog.addButton(withTitle: "Restart Gateway")
+        let decision = dialog.runModal()
+        guard bridge === p, !querying, !changing, loginPane == nil, page == nil else { return }
+        cancelRouteCheck()
+        if decision == .alertSecondButtonReturn {
+            explain("Rechecking the tunnel before restarting the campus gateway…")
+            request("recover")
+        } else {
+            request("route")
+        }
+    }
+
+    func waitForRoute(_ p: Process, tunnel: String?) {
         signInButton.title = "Open aTrust"
-        if routeAttempts == 0 {
-            explain("Waiting for the campus route\nIf you need to sign in, click Open aTrust. After sign-in, the panel will reconnect automatically.")
-        } else if routeAttempts == 4 {
-            explain("Cluster route still unavailable\naTrust can show a successful sign-in before it connects to the cluster. Click Open aTrust to check campus access. The panel will keep checking.")
+        recoveryButton.isHidden = tunnel != "inactive" || routeAttempts < 4
+        recoveryButton.isEnabled = true
+        switch tunnel {
+        case "inactive":
+            explain("Campus tunnel inactive\naTrust has lost its campus routes. Click Open aTrust and sign in if prompted. Leave the browser open until the panel returns." +
+                    (recoveryButton.isHidden ? "" : "\nIf aTrust still shows Connected, you can restart the gateway."))
+        case "partial":
+            explain("Cluster route missing\naTrust has campus routes, but none provides an active connection to this cluster. Check cluster access with your school. The panel will keep checking.")
+        case "recent":
+            explain("Waiting for aTrust to connect\nA sign-in request was issued recently. Click Open aTrust to check its status. Leave the sign-in browser open until the panel returns.")
+        case "starting":
+            explain("Waiting for the campus tunnel to start…\nThe panel will check again automatically.")
+        default:
+            explain("Waiting for the campus route\nClick Open aTrust and sign in if prompted. Leave the browser open until the panel returns.")
         }
         routeAttempts += 1
         let task = DispatchWorkItem { [weak self] in
@@ -379,7 +468,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                     self.querying = false
                     self.signInButton.isEnabled = true
                     if offline.offline == "route-pending" {
-                        self.waitForRoute(p)
+                        self.waitForRoute(p, tunnel: offline.tunnel)
                     } else if offline.offline == "stopped" {
                         self.cancelRouteCheck()
                         self.signInButton.title = "Start and Sign In"
@@ -472,6 +561,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         config.websiteDataStore = data
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         let v = WKWebView(frame: content.bounds, configuration: config)
+        v.underPageBackgroundColor = .textBackgroundColor
         v.autoresizingMask = [.width, .height]
         v.navigationDelegate = self
         content.addSubview(v)
@@ -493,6 +583,7 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     func request(_ action: String) {
         guard !querying, let p = bridge, let output = responses, let channel = input else { return }
         querying = true
+        recoveryButton.isEnabled = false
         signInButton.isEnabled = false
         do {
             try channel.fileHandleForWriting.write(contentsOf: Data((action + "\n").utf8))
@@ -568,10 +659,12 @@ final class Panel: NSObject, NSApplicationDelegate, WKNavigationDelegate {
 
     func displayJobs(_ rows: [Job], retried: Bool) {
         let scroll = NSTextView.scrollableTextView()
+        scroll.backgroundColor = .textBackgroundColor
         scroll.frame = content.bounds
         scroll.autoresizingMask = [.width, .height]
         guard let text = scroll.documentView as? NSTextView else { return }
         text.isEditable = false
+        text.backgroundColor = .textBackgroundColor
         text.isSelectable = true
         text.textContainerInset = NSSize(width: 46, height: 36)
         text.font = .monospacedSystemFont(ofSize: 16, weight: .regular)

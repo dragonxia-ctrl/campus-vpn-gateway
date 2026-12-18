@@ -120,6 +120,8 @@ cd ~/campus-vpn-gateway
 
 The installer creates **Campus Panel.app** on the Desktop. It leaves existing copies untouched. With `--queue-first`, opening or reconnecting the panel runs one `squeue --me` query over SSH. Omit the flag to open the HTTPS jobs page first.
 
+Use **System**, **Light** or **Dark** in the toolbar to change the panel appearance without reconnecting. The default follows macOS. The panel remembers your choice on this Mac. The aTrust desktop and school websites control their own colors.
+
 **Resume after sleep.** Add `--outer-vpn` to the installer command if you use a full-tunnel macOS IPsec VPN as your primary IPv4 connection. When upgrading, run `.venv/bin/python -m pip install .` in the checkout first. Use the default mode for ordinary Wi-Fi, split tunnels or other VPN types.
 
 1. Connect the outer VPN in System Settings. Verify your Wi-Fi, VPN and internet access before clicking **Remember and Continue**. Choose **Use Once** for one session. Cancel if you cannot explain the change.
@@ -135,7 +137,10 @@ The installer creates **Campus Panel.app** on the Desktop. It leaves existing co
 
 The login view needs no Terminal window or display password. It lasts up to 15 minutes. Leave it open after school verification. **Back to aTrust** shows the client while Firefox completes the handoff. **Open Browser** returns to the same browser. A fresh client request opens a new browser automatically. **Cancel Sign-In** closes the temporary browser.
 
-**Signed in but still waiting for the campus route?** School authentication and cluster access are separate. Keep the browser open until the panel returns. On the main screen the panel checks again after five seconds, then slows to once every 20 seconds after four attempts. It opens your selected start view once the route is verified. If aTrust stays connected without a cluster route, check whether your school grants VPN access to the cluster. The panel does not change routes or fall back to a direct connection.
+**Signed in but still waiting for the campus route?** School authentication and cluster access are separate. Keep the browser open until the panel returns. On the main screen the panel checks again after five seconds, then slows to once every 20 seconds after four attempts. It opens your selected start view once the route is verified. The panel does not change routes or fall back to a direct connection.
+
+- **Campus tunnel inactive** means the tunnel received traffic previously and now has no IPv4 unicast routes. Check **Open aTrust** first. If the client still claims to be connected, return to the panel and choose **Restart Gateway…** when offered. Confirm only if you can close campus connections. Sign in again if prompted.
+- **Cluster route missing** means the tunnel has routes, but the configured destination has no working route through it. Check cluster access with your school. The panel leaves the gateway running.
 
 | Control | Action |
 | --- | --- |

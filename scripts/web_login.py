@@ -249,6 +249,14 @@ a:hover {{ filter:brightness(.92); box-shadow:0 2px 9px #12344318 }}
 nav {{ display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:12px }}
 footer {{ margin-top:24px; font-size:14px; color:#486477 }}
 footer a {{ display:inline; padding:0; font-size:14px; text-decoration:underline; border:none }}
+@media (prefers-color-scheme: dark) {{
+    body {{ background:#11171e; color:#e5edf5 }}
+    main {{ background:#1c2630; border-color:#354454; box-shadow:none }}
+    small {{ color:#6adec8 }}
+    p, footer {{ color:#b4c7d8 }}
+    a {{ color:#a7d9ff; border-color:#496076 }}
+    .primary {{ background:#6adec8; color:#08251f; border-color:#6adec8 }}
+}}
 </style>
 <main>
 <small>CAMPUS VPN / {home[8:-1]}</small>
