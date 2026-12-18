@@ -114,14 +114,15 @@ final class CampusScreen: NSView {
 @MainActor
 final class LoginPane: NSView {
     let screen = CampusScreen()
-    let title = NSTextField(labelWithString: "正在连接校园网关…")
-    let hint = NSTextField(labelWithString: "准备好后会在这里显示登录窗口")
+    let title = NSTextField(labelWithString: "Opening aTrust…")
+    let hint = NSTextField(labelWithString: "Connecting to the local desktop.")
     let spinner = NSProgressIndicator()
-    let back = NSButton(title: "返回 aTrust", target: nil, action: nil)
-    let finish = NSButton(title: "返回队列", target: nil, action: nil)
+    let back = NSButton(title: "Back to aTrust", target: nil, action: nil)
+    let finish = NSButton(title: "Return to Panel", target: nil, action: nil)
     let automatic: Bool
     var stage = "starting"
     var closing = false
+    var browserOpen = false
 
     init(frame: NSRect, automatic: Bool, submit: @escaping (String) -> Void) {
         self.automatic = automatic
@@ -137,7 +138,7 @@ final class LoginPane: NSView {
         text.alignment = .leading
         text.spacing = 4
         let icon = NSImageView(image: NSImage(systemSymbolName: "lock.shield.fill",
-                                               accessibilityDescription: "校园网登录") ?? NSImage())
+                                               accessibilityDescription: "Campus sign-in") ?? NSImage())
         icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 26, weight: .medium)
         icon.contentTintColor = .controlAccentColor
         let space = NSView()
@@ -186,30 +187,36 @@ final class LoginPane: NSView {
 
     func change(_ step: String) {
         stage = step
+        if step == "browser" { browserOpen = true }
+        if step == "building" || step == "fresh" { browserOpen = false }
         screen.frameImage = nil
         screen.lastPoint = nil
         spinner.startAnimation(nil)
         back.isHidden = !automatic || !["browser", "client", "fresh"].contains(step)
         back.isEnabled = true
-        back.title = step == "browser" ? "返回 aTrust" : "打开认证页"
+        back.title = step == "browser" ? "Back to aTrust" : "Open Browser"
+        finish.title = browserOpen || step == "building" ? "Cancel Sign-In" : "Return to Panel"
         finish.isEnabled = !closing
         switch step {
+        case "client" where browserOpen:
+            title.stringValue = "Waiting for the campus route"
+            hint.stringValue = "The sign-in browser is still open. Click Open Browser to return to it."
         case "client", "fresh":
-            title.stringValue = "校园 VPN 登录"
-            hint.stringValue = step == "fresh" ? "请在下方关闭旧提示，再点 Log In。认证页会自动打开。" :
-                (automatic ? "在下方选择统一身份认证，点 Log In。面板会自动打开学校登录页。" : "请在下方完成 aTrust 登录。")
+            title.stringValue = "Campus VPN · aTrust"
+            hint.stringValue = step == "fresh" ? "In aTrust, close the expired prompt and click Log In again." :
+                (automatic ? "Check campus access. If prompted, click Log In to open the school page." : "Check campus access in aTrust.")
         case "building":
-            title.stringValue = "正在打开学校认证页…"
-            hint.stringValue = "正在准备隔离浏览器，首次启动可能需要几分钟。"
+            title.stringValue = "Preparing the sign-in browser"
+            hint.stringValue = "The first launch may take several minutes."
         case "browser":
-            title.stringValue = "学校统一认证"
-            hint.stringValue = "核对学校域名后扫码或登录。校园网络就绪后自动返回队列。"
+            title.stringValue = "School sign-in"
+            hint.stringValue = "After verification, leave this open. The panel returns when aTrust connects."
         case "closing":
-            title.stringValue = "正在返回队列…"
-            hint.stringValue = "关闭登录窗口，保留校园 VPN。"
+            title.stringValue = "Returning to the panel…"
+            hint.stringValue = "The campus VPN stays running."
         default:
-            title.stringValue = "正在连接校园网关…"
-            hint.stringValue = "登录会在本窗口内完成。"
+            title.stringValue = "Opening the local desktop…"
+            hint.stringValue = "Waiting for the gateway display."
         }
     }
 

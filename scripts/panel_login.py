@@ -40,12 +40,12 @@ def probe(vpn, cid):
     return lines[0] == "on", lines[-1] if recent else None
 
 
-def chinese_entry(link):
-    # Same exact unsigned form as the existing Chinese button. Signed requests
+def english_entry(link):
+    # Same exact unsigned form as the English sign-in button. Signed requests
     # and any additional query fields are always passed through unchanged.
     if re.fullmatch(r"https://vpn\.([a-z0-9.-]+)/passport/v1/public/casLogin"
                     r"\?lang=&sfDomain=\1", link):
-        return link.replace("?lang=&", "?lang=zh-CN&", 1)
+        return link.replace("?lang=&", "?lang=en-US&", 1)
     return link
 
 
@@ -92,7 +92,7 @@ class Login:
         require(self.vpn.active()["Id"] == self.cid and self.vpn.endpoint == self.docker[-1],
                 "Gateway changed")
 
-    def status(self):
+    def status(self, watch_request=True):
         self.guard()
         online, revision = probe(self.vpn, self.cid)
         if not online:
@@ -102,7 +102,7 @@ class Login:
                 self.pinned()
                 require(self.vpn.proxy()[5] == self.cid, "Gateway changed")
             return "connected"
-        if self.prefix and revision and revision != self.revision:
+        if watch_request and self.prefix and revision and revision != self.revision:
             self.revision = revision
             return "browser"
         return None
@@ -118,7 +118,7 @@ class Login:
             except Refused:
                 return None
             self.revision = revision
-            return chinese_entry(link)
+            return english_entry(link)
 
     async def screen(self, cid, code, browser):
         self.generation += 1
@@ -146,7 +146,7 @@ class Login:
                         await frames
                         return "display-error"
                     if poll in finished:
-                        change = await asyncio.to_thread(self.status)
+                        change = await asyncio.to_thread(self.status, not browser)
                         if change == "connected" or (not browser and change == "browser"):
                             return change
                         poll = asyncio.create_task(asyncio.sleep(2))
@@ -193,16 +193,36 @@ class Login:
             except (Refused, OSError, ValueError, KeyError, subprocess.SubprocessError):
                 raise Refused("Browser cleanup failed") from None
 
+    async def client_screen(self, action):
+        await send(action)
+        code = self.store.read("login.secret", 32).strip()
+        await asyncio.to_thread(self.pinned)
+        return await self.screen(self.cid, code, False)
+
+    async def browser_screens(self, cid, code):
+        # Looking at aTrust must not kill Firefox while the school is handing
+        # control back to the VPN client. A new request needs a fresh browser.
+        opened = self.revision
+        while True:
+            await asyncio.to_thread(self.pinned)
+            await send("browser")
+            action = await self.screen(cid, code, True)
+            if action != "client":
+                return action
+            action = await self.client_screen("client")
+            if action != "browser" or self.revision != opened:
+                return action
+
     async def run(self, start=False):
         await send("starting")
         await asyncio.to_thread(self.begin, start)
-        action = await asyncio.to_thread(self.status) or "client"
+        # Opening aTrust must show the client even if the last school request
+        # is recent. Only a new request may trigger an automatic handoff.
+        await asyncio.to_thread(self.status)
+        action = "client"
         while not self.reader.at_eof() and monotonic() < self.deadline:
             if action in ("client", "fresh"):
-                await send(action)
-                code = self.store.read("login.secret", 32).strip()
-                await asyncio.to_thread(self.pinned)
-                action = await self.screen(self.cid, code, False)
+                action = await self.client_screen(action)
             elif action == "browser":
                 if not await asyncio.to_thread(self.link):
                     action = "fresh"
@@ -222,9 +242,7 @@ class Login:
                     await asyncio.to_thread(web_login.deliver_login, self.docker, cid, link)
                     del link
                     code = await asyncio.to_thread(web_login.display_code, self.docker, cid)
-                    await asyncio.to_thread(self.pinned)
-                    await send("browser")
-                    action = await self.screen(cid, code.encode("ascii"), True)
+                    action = await self.browser_screens(cid, code.encode("ascii"))
             else:
                 return action
         return "expired"

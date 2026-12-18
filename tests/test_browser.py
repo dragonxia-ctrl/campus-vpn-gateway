@@ -40,9 +40,9 @@ class Browser(unittest.TestCase):
                 patch.object(panel_bridge, "observe", side_effect=[1, 1, 1, 2]), \
                 patch("sys.stdin", io.StringIO("1\n")), patch("sys.stdout", io.StringIO()) as display:
             guard = web_login.browser_guard(store, ("one", "two"))
-            self.assertIn("DNS、IPv6 路由", display.getvalue())
+            self.assertIn("DNS, IPv6 routes", display.getvalue())
             guard()
-            self.assertRaisesRegex(Refused, "网络发生变化", guard)
+            self.assertRaisesRegex(Refused, "network changed", guard)
         store.save.assert_not_called()
         store.create.assert_not_called()
 
@@ -52,7 +52,7 @@ class Browser(unittest.TestCase):
             with patch.object(panel_bridge, "verify", side_effect=changed), \
                     patch.object(panel_bridge, "observe", return_value=1), \
                     patch("sys.stdin", io.StringIO(line)), patch("builtins.print"):
-                self.assertRaisesRegex(Refused, "已取消", web_login.browser_guard, Mock(), ("a",))
+                self.assertRaisesRegex(Refused, "Canceled", web_login.browser_guard, Mock(), ("a",))
         with patch.object(web_login, "confirm_network") as ask:
             for message in ("Cannot read macOS network settings", "Host baseline missing",
                             "Host network changed. Check unknown"):
@@ -82,7 +82,7 @@ class Browser(unittest.TestCase):
                 patch.object(web_login, "stop_browser") as stop, \
                 patch.object(web_login, "deliver_login") as deliver, patch("builtins.print"):
             vpn.return_value.endpoint = "unix:///test"
-            self.assertRaisesRegex(Refused, "网络发生变化", web_login.main)
+            self.assertRaisesRegex(Refused, "network changed", web_login.main)
             deliver.assert_not_called()
             stop.assert_called_once_with(["docker", "--host", "unix:///test"], "browser", "owner")
             vpn.return_value.stop.assert_not_called()
@@ -101,9 +101,9 @@ class Browser(unittest.TestCase):
         source = prefix + "lang=&sfDomain=example.edu"
         page = web_login.login_page(source).decode()
         Links().feed(page)
-        self.assertEqual(links, [source.replace("lang=", "lang=zh-CN"), "https://vpn.example.edu/",
-                                 source.replace("lang=", "lang=en-US"), source])
-        self.assertIn("中文登录", page)
+        self.assertEqual(links, [source.replace("lang=", "lang=en-US"), "https://vpn.example.edu/",
+                                 source.replace("lang=", "lang=zh-CN"), source])
+        self.assertIn("Continue in English", page)
         self.assertNotIn('http-equiv="refresh"', page)
         for other in (source + "&ticket=test", source.replace("lang=", "lang=en"),
                       source + ".other", prefix + "other=1"):

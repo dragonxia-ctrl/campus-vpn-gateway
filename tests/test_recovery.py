@@ -324,5 +324,5 @@ class Resume(unittest.IsolatedAsyncioTestCase):
         with patch.object(panel, "prepare", side_effect=offline), patch.object(
                 panel, "monotonic", side_effect=[0, 0, 9]), patch("builtins.print") as output:
             async with panel.service(None, None, False, True, lambda: False) as pair:
-                self.assertEqual(pair, ("signed-out", None))
-            self.assertEqual(json.loads(output.call_args.args[0]), {"offline": "signed-out"})
+                self.assertEqual(pair, ("route-pending", None))
+            self.assertEqual(json.loads(output.call_args.args[0]), {"offline": "route-pending"})

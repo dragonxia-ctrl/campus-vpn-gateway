@@ -26,6 +26,8 @@ done
 xdpyinfo >/dev/null
 openbox &
 cat > "$HOME/profile/user.js" <<'EOF'
+user_pref("intl.locale.requested", "en-US");
+user_pref("intl.accept_languages", "en-US, en");
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.aboutwelcome.enabled", false);
 user_pref("browser.startup.homepage_override.mstone", "ignore");

@@ -42,7 +42,7 @@ def portal(host):
     labels = host.split(".")
     require(len(host) <= 253 and len(labels) >= 2 and labels[-1].isalpha() and all(
         re.fullmatch("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part)
-        for part in labels), "只填学校官方 VPN 域名，不要填完整网址、端口或认证链接。")
+        for part in labels), "Enter only the official VPN hostname, without a URL, port or path.")
     return "https://" + host.lower() + "/"
 
 
@@ -69,7 +69,7 @@ def from_official_archive(target):
                 cache.create(part.name, b"")
             private(part)
             if part.stat().st_size < LAYER_BYTES:
-                print("正在获取基础文件，支持断点续传…", file=sys.stderr, flush=True)
+                print("Downloading the base archive. Interrupted downloads can resume.", file=sys.stderr, flush=True)
                 subprocess.run(["/usr/bin/curl", "-q", "--proto", "=https", "--fail",
                                 "--show-error", "--progress-bar", "--connect-timeout", "25",
                                 "--max-time", "1500", "--continue-at", "-", "--max-filesize",
@@ -97,12 +97,12 @@ def arm_context(docker, tmp):
         from_official_archive(target)
     elif subprocess.run([*docker, "image", "inspect", DEBIAN_ARM], stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL, timeout=20).returncode:
-        print("正在按固定摘要准备 Debian ARM64 基础镜像…", file=sys.stderr, flush=True)
+        print("Preparing the pinned Debian ARM64 base image…", file=sys.stderr, flush=True)
         try:
             subprocess.run([*docker, "image", "pull", "--platform=linux/arm64", DEBIAN_ARM],
                            check=True, stdout=sys.stderr, timeout=180)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            print("仓库下载失败，正在从 Debian 官方镜像构建仓库核对同一文件…", file=sys.stderr, flush=True)
+            print("Registry download failed. Verifying the same archive from the official Debian source…", file=sys.stderr, flush=True)
             from_official_archive(target)
     if not target.exists():
         subprocess.run([*docker, "image", "save", "--output", str(bundle), DEBIAN_ARM],
@@ -124,14 +124,14 @@ def arm_context(docker, tmp):
     shutil.copyfile(ROOT / "browser/desktop.sh", context / "desktop.sh")
     _, rest = (ROOT / "browser/Dockerfile").read_text().split("\n", 1)
     (context / "Dockerfile").write_text("FROM scratch\nADD rootfs.tar /\n" + rest)
-    print("Debian ARM64 文件校验通过。", file=sys.stderr, flush=True)
+    print("Debian ARM64 archive verified.", file=sys.stderr, flush=True)
     return context
 
 
 class BrowserParser(argparse.ArgumentParser):
     def error(self, message):
         # A pasted login URL can contain sensitive query parameters.
-        raise Refused("用法：browser.command (学校VPN域名 [--cas] | --jobs) [--tuna] [--baseline 名称]")
+        raise Refused("Usage: browser.command (VPN_HOST [--cas] | --jobs) [--tuna] [--baseline NAME]")
 
 
 def browser_options(args):
@@ -147,30 +147,30 @@ def browser_options(args):
                          help="Check one or two saved profiles and ask about network changes")
     options = parser.parse_args(args)
     names = options.review_baselines or options.baseline or ["initial"]
-    require(options.tuna <= 1 and len(names) == 1, "请勿重复选项。")
+    require(options.tuna <= 1 and len(names) == 1, "Specify each option only once.")
     baseline = names[0]
     if options.review_baselines:
         baseline = tuple(baseline.split(","))
         require(1 <= len(baseline) <= 2 and all(map(valid_name, baseline)),
-                "请指定一个或两个有效的网络记录名称。")
+                "Provide one or two valid network profile names.")
     else:
-        require(valid_name(baseline), "请使用单个有效的网络基线名称。")
+        require(valid_name(baseline), "Provide a single valid baseline name.")
     url = None if options.jobs else portal(options.host)
     if options.cas:
         require(options.cas == 1 and not options.jobs and options.host.lower().startswith("vpn."),
-                "统一认证只支持形如 vpn.example.edu 的学校域名。")
+                "CAS sign-in requires a VPN hostname such as vpn.example.edu.")
         portal(options.host.lower()[4:])
         url += "passport/v1/public/casLogin?"
     return url, bool(options.tuna), baseline
 
 
 def confirm_network(changes):
-    labels = {"inet": "IPv4 路由", "inet6": "IPv6 路由", "dns": "DNS", "proxy": "系统代理"}
-    print("网络变化涉及" + "、".join(labels[key] for key in changes) + "。")
-    print("仅当你确认切换过 Wi-Fi 或外层 VPN、外网正常且变化符合预期时，才继续。")
-    print("仅本次使用当前网络，原记录保持不变。无法核对本次确认之前的变化。")
-    print("输入 1 并按回车继续，直接按回车取消。", flush=True)
-    require(sys.stdin.readline() == "1\n", "已取消，未启动浏览器，未改动网络记录。")
+    labels = {"inet": "IPv4 routes", "inet6": "IPv6 routes", "dns": "DNS", "proxy": "system proxy"}
+    print("Network changes detected in " + ", ".join(labels[key] for key in changes) + ".")
+    print("Continue only if you recognize the Wi-Fi or VPN change and internet access is working.")
+    print("This choice applies to this session only. Saved baselines are unchanged.")
+    print("Type 1 and press Return to continue. Press Return alone to cancel.", flush=True)
+    require(sys.stdin.readline() == "1\n", "Canceled. The browser was not started and no profile was changed.")
     return True
 
 
@@ -188,21 +188,21 @@ def browser_guard(store, baseline):
     try:
         guard = session_guard(store, ",".join(baseline), confirm_network)
     except Refused as exc:
-        if str(exc).startswith("已取消"):
+        if str(exc).startswith("Canceled."):
             raise
         if str(exc).startswith("Host network changed"):
-            raise Refused("确认期间 Mac 网络再次变化。请等网络稳定后重新打开。") from None
+            raise Refused("The Mac network changed during review. Wait for it to stabilize and try again.") from None
         if str(exc).startswith("Host baseline missing"):
-            raise Refused("找不到已保存的网络记录，请检查面板安装时选择的记录名称。") from None
-        raise Refused("无法读取或核对 Mac 网络设置与已有记录。已停止，未改动网络记录。") from None
+            raise Refused("A saved network profile is missing. Check the baseline names.") from None
+        raise Refused("Could not compare Mac network settings. Saved profiles are unchanged.") from None
 
     def recheck():
         try:
             guard()
         except Refused as exc:
             if str(exc).startswith("Host network changed"):
-                raise Refused("本次会话中 Mac 网络发生变化，请核对网络后重新打开。") from None
-            raise Refused("无法继续核对 Mac 网络，已停止本次浏览器会话。") from None
+                raise Refused("The Mac network changed during this session. Check it before reopening the browser.") from None
+            raise Refused("Could not recheck Mac network settings. The session has stopped.") from None
 
     return recheck
 
@@ -214,14 +214,14 @@ def client_login(gateway, vpn_id, prefix):
     link = gateway.docker("exec", vpn_id, "sh", "-c", script)
     require(link.startswith(prefix) and len(prefix) < len(link) <= 8192
             and re.fullmatch(r"[!-~]+", link) and not any(c in link for c in '<>"\\#'),
-            "未找到本次学校统一认证地址。请先在 aTrust 点 Log In，保留提示窗口。")
+            "No usable school sign-in request. Return to aTrust and click Log In.")
     return link
 
 
 def login_page(link):
     """Only offer a locale choice for the exact unsigned two-field form."""
     escaped = html.escape(link, quote=True)
-    head = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+    head = ('<!doctype html><html lang="en"><meta charset="utf-8">'
             '<meta name="referrer" content="no-referrer">')
     match = re.fullmatch(r"https://vpn\.([a-z0-9.-]+)/passport/v1/public/casLogin"
                          r"\?lang=&sfDomain=\1", link)
@@ -231,7 +231,7 @@ def login_page(link):
     chinese = escaped.replace("?lang=&amp;", "?lang=zh-CN&amp;", 1)
     english = escaped.replace("?lang=&amp;", "?lang=en-US&amp;", 1)
     return (head + f"""
-<title>校园 VPN · 选择登录入口</title>
+<title>Campus VPN sign-in</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <style>
 * {{ box-sizing:border-box }}
@@ -251,13 +251,13 @@ footer {{ margin-top:24px; font-size:14px; color:#486477 }}
 footer a {{ display:inline; padding:0; font-size:14px; text-decoration:underline; border:none }}
 </style>
 <main>
-<small>校园 VPN　/　{home[8:-1]}</small>
-<h1>选择登录入口</h1>
-<p>客户端没有指定语言。选择中文会填入 zh-CN，随后进入学校认证流程。</p>
-<a class="primary" href="{chinese}">中文登录　→</a>
-<nav><a href="{home}">学校 VPN 首页</a><a href="{english}">English</a></nav>
-<footer>如果提示参数错误，可按左上角 ← 返回，换用学校首页或
-<a href="{escaped}">原始请求</a>。请在确认学校域名后扫码。</footer>
+<small>CAMPUS VPN / {home[8:-1]}</small>
+<h1>Sign in to your school</h1>
+<p>The client did not specify a language. Choose English to open the school sign-in page.</p>
+<a class="primary" href="{english}">Continue in English</a>
+<nav><a href="{home}">VPN home</a><a href="{chinese}">Use Chinese</a></nav>
+<footer>If the school rejects this choice, go back or use the
+<a href="{escaped}">original request</a>.</footer>
 </main></html>""").encode("utf-8")
 
 
@@ -269,7 +269,7 @@ def deliver_login(docker, cid, link):
               'mv "$HOME/auth.new" "$HOME/auth.html"')
     proc = subprocess.run([*docker, "exec", "-i", cid, "sh", "-c", script],
                           input=page, capture_output=True, timeout=10)
-    require(proc.returncode == 0, "无法将登录请求交给临时浏览器。")
+    require(proc.returncode == 0, "Could not deliver the sign-in request to the temporary browser.")
 
 
 def jobs_page(gateway, vpn_id):
@@ -322,7 +322,7 @@ def display_code(docker, cid):
         if b"not running" in result.stderr:
             break
         time.sleep(.5)
-    raise Refused("临时浏览器未就绪。原有 VPN 不受此操作控制。")
+    raise Refused("The browser desktop did not become ready. The campus gateway was left running.")
 
 
 def stop_browser(docker, cid, owner):
@@ -359,7 +359,7 @@ class DisplayHandler(socketserver.BaseRequestHandler):
 
 
 def wait_for_close(deadline, guard=None):
-    print("请保持终端打开。使用完毕后，在这里输入 q 并按回车关闭临时浏览器。",
+    print("Keep this terminal open. When finished, type q and press Return to close the temporary browser.",
           flush=True)
     while (remaining := deadline - time.monotonic()) > 0:
         interval = min(remaining, 30) if guard else remaining
@@ -373,23 +373,23 @@ def wait_for_close(deadline, guard=None):
         line = sys.stdin.readline()
         if not line or line.strip().lower() == "q":
             return
-        print("浏览器仍在运行。关闭时请输入 q 并按回车。", flush=True)
-    print("临时浏览器会话已到时。", flush=True)
+        print("The browser is still open. Type q and press Return to close it.", flush=True)
+    print("The temporary browser session has expired.", flush=True)
 
 
 def main():
     require(sys.platform == "darwin" and sys.stdin.isatty() and sys.stdout.isatty()
-            and sys.stderr.isatty(), "请在 Mac 本机终端运行。")
+            and sys.stderr.isatty(), "Run this command in an interactive Mac terminal.")
     url, tuna, baseline = browser_options(sys.argv[1:])
     store = Store(DEFAULT)
     gateway = Container(store, store.config())
     guard = browser_guard(store, baseline)
     vpn_id = gateway.active()["Id"]
     docker = ["docker", "--host", gateway.endpoint]
-    print("正在准备独立 Firefox。首次构建需要下载 Debian 软件包，请稍候。", flush=True)
+    print("Preparing isolated Firefox. The first build downloads Debian packages.", flush=True)
     image = build(docker, tuna=tuna)
-    print("\aFirefox 已准备好。按回车启动并生成 8 位桌面密码。", flush=True)
-    require(sys.stdin.readline() == "\n", "已取消打开临时浏览器。")
+    print("\aFirefox is ready. Press Return to generate an eight-character desktop password.", flush=True)
+    require(sys.stdin.readline() == "\n", "Canceled before opening Firefox.")
     with store.lock():
         guard()
         require(gateway.active()["Id"] == vpn_id and gateway.endpoint == docker[2],
@@ -412,9 +412,9 @@ def main():
         with DisplayServer(docker, cid) as server:
             port = server.server_address[1]
             if jobs:
-                print("已请求在隔离浏览器打开集群 /jobs。若遇证书警告，请停止并向管理员核对。")
+                print("Open the cluster jobs page in this desktop. Stop if a certificate warning appears.")
             else:
-                print("这是新的浏览器桌面。请在里面完成学校登录，切勿把验证码发给别人。")
+                print("Finish school sign-in in this desktop. Keep verification codes private.")
             # Load the sibling display helper only from this checkout.
             sys.path.insert(0, os.fspath(ROOT / "scripts"))
             from mac_login import reveal
@@ -431,7 +431,7 @@ def main():
     finally:
         stop_browser(docker, cid, owner)
     guard()
-    print("临时浏览器已关闭，Mac 网络设置与本次会话开始时一致。")
+    print("Temporary browser closed. The Mac network still matches the selected profile.")
 
 
 if __name__ == "__main__":
@@ -440,4 +440,4 @@ if __name__ == "__main__":
     except Refused as exc:
         sys.exit(str(exc))
     except (KeyboardInterrupt, OSError, KeyError, ValueError, subprocess.SubprocessError):
-        sys.exit("浏览器操作未完成，请检查终端中的提示。未请求停止 VPN。")
+        sys.exit("The browser could not finish. Check the terminal messages. The VPN was left running.")

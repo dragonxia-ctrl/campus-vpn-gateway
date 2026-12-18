@@ -53,7 +53,7 @@ def main():
              "from campus_vpn_gateway.recovery import recovery_guard, uplink"],
             stderr=subprocess.DEVNULL).returncode:
         parser.error("Update the local gateway first with .venv/bin/python -m pip install .")
-    dest = args.out / "集群面板.app"
+    dest = args.out / "Campus Panel.app"
     if not args.out.is_dir() or os.path.lexists(dest):
         parser.error("Use an existing folder without a previous copy of this app")
     with tempfile.TemporaryDirectory(dir=args.out) as d:
@@ -64,9 +64,10 @@ def main():
         binary.parent.mkdir(parents=True)
         resources.mkdir()
         info = dict(CFBundleIdentifier="io.github.dragonxia-ctrl.campus-panel",
-                    CFBundleExecutable=binary.name, CFBundleName="集群面板",
-                    CFBundleDisplayName="集群面板", CFBundlePackageType="APPL",
-                    CFBundleShortVersionString="1.3.0", CFBundleVersion="11",
+                    CFBundleExecutable=binary.name, CFBundleName="Campus Panel",
+                    CFBundleDisplayName="Campus Panel", CFBundlePackageType="APPL",
+                    CFBundleDevelopmentRegion="en", CFBundleLocalizations=["en"],
+                    CFBundleShortVersionString="1.3.2", CFBundleVersion="13",
                     CVGSchool=args.cas_host or "-", CVGTuna=args.tuna,
                     CVGQueueFirst=args.queue_first, CVGOuterVPN=args.outer_vpn,
                     LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True,
